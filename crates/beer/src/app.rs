@@ -135,6 +135,7 @@ enum WindowTimer {
 #[derive(Clone, PartialEq)]
 struct RowSnap {
   cells:   Vec<Cell>,
+  leads:   Vec<Cell>,
   cursor:  Option<(usize, CursorShape, bool)>,
   sel:     Option<(usize, usize)>,
   search:  Vec<(usize, usize, bool)>,
@@ -454,6 +455,18 @@ fn row_cursor(
   }
 }
 
+/// Lead cells of the text-sizing blocks that start on a row above `y` and
+/// continue into it. The block's glyph lives on the lead alone, so a row of
+/// identical continuation cells still repaints differently when it changes.
+fn row_sized_leads(grid: &Grid, y: usize) -> impl Iterator<Item = &Cell> {
+  grid
+    .view_row(y)
+    .iter()
+    .enumerate()
+    .filter(|(_, c)| c.sized.as_ref().is_some_and(|s| s.dx == 0 && s.dy > 0))
+    .filter_map(move |(x, _)| grid.sized_lead(y, x).map(|(lead, _)| lead))
+}
+
 fn row_snap(
   grid: &Grid,
   y: usize,
@@ -468,6 +481,7 @@ fn row_snap(
   let blink = row_blink_state(&cells, blink_on, rapid_on);
   RowSnap {
     cells,
+    leads: row_sized_leads(grid, y).cloned().collect(),
     cursor: row_cursor(grid, y, focused, blink_on),
     sel: grid.selection_span_on(abs),
     search: grid.search_spans_on(abs),
@@ -491,6 +505,7 @@ fn row_matches(
   let (blink_on, rapid_on) = phases;
   let blink = row_blink_state(grid.view_row(y), blink_on, rapid_on);
   snap.cells == grid.view_row(y)
+    && snap.leads.iter().eq(row_sized_leads(grid, y))
     && snap.cursor == row_cursor(grid, y, focused, blink_on)
     && snap.sel == grid.selection_span_on(abs)
     && snap.search == grid.search_spans_on(abs)
@@ -884,7 +899,27 @@ fn hint_labels(n: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-  use super::sanitize_paste;
+  use super::{row_matches, row_snap, sanitize_paste};
+  use crate::vt::Term;
+
+  #[test]
+  fn scaled_text_change_damages_continuation_rows() {
+    let mut t = Term::new(10, 4);
+    let mut parser = vte::Parser::new();
+    t.feed(&mut parser, b"\x1b]66;s=2;1\x1b\\", (8, 16));
+    let snaps: Vec<_> = (0..4)
+      .map(|y| row_snap(t.grid(), y, true, true, true, None, None))
+      .collect();
+    t.feed(&mut parser, b"\x1b[2J\x1b[H\x1b]66;s=2;2\x1b\\", (8, 16));
+    // Row 1 holds only continuation cells, identical for either glyph, yet
+    // the lower half of the glyph is painted there.
+    let matches = |y: usize| {
+      row_matches(snaps.get(y), t.grid(), y, true, (true, true), None, None)
+    };
+    assert!(!matches(0));
+    assert!(!matches(1));
+    assert!(matches(2));
+  }
 
   #[test]
   fn paste_normalizes_newlines() {
