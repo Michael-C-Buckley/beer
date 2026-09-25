@@ -9,7 +9,11 @@ use super::{
     sextant_pattern,
   },
 };
-use crate::{config::AlphaBlending, font::CellMetrics, theme::Rgb};
+use crate::{
+  config::AlphaBlending,
+  font::{CellMetrics, Glyph, GlyphData},
+  theme::Rgb,
+};
 
 /// Render one box glyph into a fresh `size`x`size` buffer and return a
 /// predicate for whether a given pixel received ink.
@@ -35,6 +39,48 @@ fn render_glyph(c: char, size: i32) -> impl Fn(i32, i32) -> bool {
   };
   assert!(draw_geometric(&mut canvas, c, 0, 0, m, Rgb(255, 255, 255)));
   move |x: i32, y: i32| buf[((y * size + x) * 4) as usize] != 0
+}
+
+#[test]
+fn glyph_ink_stays_inside_repainted_row() {
+  let m = CellMetrics {
+    width:  1,
+    height: 3,
+    ascent: 2,
+    stroke: 1,
+  };
+  for (data, sub) in [
+    (GlyphData::Mask(vec![255; 5]), None),
+    (GlyphData::Lcd(vec![255; 15]), Some(false)),
+  ] {
+    let glyph = Glyph {
+      left: 0,
+      top: 3,
+      width: 1,
+      height: 5,
+      data,
+    };
+    let mut pixels = vec![0u8; 7 * 4];
+    let mut canvas = Canvas {
+      pixels: &mut pixels,
+      width:  1,
+      height: 7,
+      blend:  AlphaBlending::Native,
+    };
+    super::glyph::blit_glyph(
+      &mut canvas,
+      &glyph,
+      m,
+      0,
+      2,
+      0,
+      Rgb(255, 255, 255),
+      sub,
+    );
+    for y in 0..7 {
+      assert_eq!(pixels[y * 4 + 3] != 0, (2..5).contains(&y), "pixel row {y}");
+    }
+  }
 }
 
 // Pinned to foot box-drawing.c draw_braille output (cross-checked numerically

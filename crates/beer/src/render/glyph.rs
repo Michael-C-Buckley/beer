@@ -107,10 +107,14 @@ pub(super) fn blit_glyph(
   sub: Option<bool>,
 ) {
   let (gw, gh) = (glyph.width as i32, glyph.height as i32);
+  let baseline = cell_top + m.ascent as i32 - rise;
+  // Each row is cleared and damaged independently. Ink outside its cell band
+  // would survive in another row (or the bottom padding) after a repaint.
+  let visible = (cell_top - baseline + glyph.top).max(0)
+    ..(cell_top + m.height as i32 - baseline + glyph.top).min(gh);
   match &glyph.data {
     GlyphData::Mask(mask) => {
-      let baseline = cell_top + m.ascent as i32 - rise;
-      for gy in 0..gh {
+      for gy in visible.clone() {
         for gx in 0..gw {
           let a = mask[(gy * gw + gx) as usize];
           if a != 0 {
@@ -128,9 +132,8 @@ pub(super) fn blit_glyph(
     // it blends per channel; over a translucent one it averages to a single
     // grayscale coverage, which is all a single-alpha buffer can represent.
     GlyphData::Lcd(cov_bytes) => {
-      let baseline = cell_top + m.ascent as i32 - rise;
       let stride = gw * 3;
-      for gy in 0..gh {
+      for gy in visible {
         for gx in 0..gw {
           let o = (gy * stride + gx * 3) as usize;
           let cov = [cov_bytes[o], cov_bytes[o + 1], cov_bytes[o + 2]];
