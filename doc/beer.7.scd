@@ -1,12 +1,8 @@
-beer(1)
+beer(7)
 
 # NAME
 
-beer - a fast, software-rendered, Wayland-native terminal emulator
-
-# SYNOPSIS
-
-*beer* [_options_] [--] [_command_ [_argument_ ...]]
+beer - terminal operation, bindings, and shell integration
 
 # DESCRIPTION
 
@@ -14,47 +10,6 @@ beer - a fast, software-rendered, Wayland-native terminal emulator
 the user's login shell in a pseudo-terminal and renders its output into a
 Wayland window, with truecolor, styled text, scrollback, incremental search,
 mouse and touch selection, and clipboard integration.
-
-# OPTIONS
-
-*--server*
-	Run as a daemon: a single process that hosts many windows over a Unix
-	socket (see *DAEMON MODE*).
-
-*--no-daemon*
-	Always open a private, standalone window; never connect to or start a
-	server. Without this flag a plain *beer* prefers a running server.
-
-*--config* _PATH_
-	Load configuration from _PATH_ on top of the defaults. Repeatable; when
-	given more than once, later files override keys from earlier ones and
-	have higher priority than files listed in *BEER_CONFIG* (see
-	*ENVIRONMENT*). Without any *--config* flags, the default location is
-	used (see *FILES*).
-
-*--title* _TITLE_
-	Initial title for the new window.
-
-*--app-id* _APP_ID_
-	Wayland _app_id_ for the new window.
-
-*--working-directory* _PATH_
-	Start the shell or command in _PATH_. The default is the caller's current
-	directory, including when a daemon hosts the window.
-
-*--hold*
-	Keep the final terminal contents visible after the child exits. Closing the
-	held window returns the child's exit status.
-
-_command_ [_argument_ ...]
-	Run _command_ instead of the login shell. Use *--* before a command whose
-	name or arguments could be parsed as *beer* options.
-
-*-h*, *--help*
-	Print usage and exit.
-
-*-V*, *--version*
-	Print the version and exit.
 
 # KEY BINDINGS
 
@@ -197,4 +152,4 @@ _$XDG_CONFIG_HOME/beer/beer.toml_
 
 # SEE ALSO
 
-_beer.toml_(5), _beer-themes_(7)
+_beer_(1), _beer.toml_(5), _beer-themes_(7)

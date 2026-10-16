@@ -1,4 +1,8 @@
 /target
+/beer.1
+/beer.toml.5
+/beer-themes.7
+/beer.7
 /result
 /result-*
 /.terminfo

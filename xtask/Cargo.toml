@@ -1,0 +1,17 @@
+[package]
+name                   = "xtask"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+description            = "Build-time generators for beer"
+publish                = false
+
+[dependencies]
+beer-cli.workspace = true
+caress.workspace   = true
+jiff.workspace      = true
+pound.workspace    = true
+
+[lints]
+workspace = true

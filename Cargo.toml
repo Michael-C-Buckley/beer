@@ -7,7 +7,9 @@ members = [
   "crates/beer-protocols",
   "crates/beer-window",
   "crates/beer-wayland",
+  "xtask",
 ]
+default-members = [ "crates/*" ]
 
 [workspace.package]
 version      = "0.12.0"
@@ -25,6 +27,7 @@ beer-wayland   = { path = "crates/beer-wayland", version = "0.12.0" }
 
 # Other dependencies
 caress = "0.2.1"
+jiff = { version = "0.2.38", default-features = false, features = [ "std" ] }
 anyhow = "1.0.104"
 calloop = { version = "0.14.5", features = [ "signals" ] }
 calloop-wayland-source = "0.4.1"
