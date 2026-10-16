@@ -51,8 +51,9 @@ channel).
 
 *hinting* = _none_ | _slight_ | _normal_
 	Outline grid-fitting strength. _none_ disables grid-fitting, _slight_ uses
-	the light autohinter (grayscale only), and _normal_ (the default) keeps the
-	FreeType default.
+	the light autohinter (grayscale only), and _normal_ keeps the FreeType
+	default. Unset, it follows fontconfig's _hinting_ and _hintstyle_ for the
+	primary font.
 
 *adjust-cell-width* = _integer_, *adjust-cell-height* = _integer_
 	Pixels added to the cell width and height. Negative values tighten the

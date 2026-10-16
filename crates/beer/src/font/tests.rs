@@ -92,7 +92,7 @@ fn variations_build_is_tolerant() {
 #[test]
 fn hinting_and_thicken_still_render() {
   let mut opts = FontOptions::new("monospace", 16, Subpixel::None);
-  opts.hinting = Hinting::Slight;
+  opts.hinting = Some(Hinting::Slight);
   opts.thicken = true;
   let mut f = Fonts::new(&opts).expect("font builds with hinting and thicken");
   let glyph = f.glyph('M', Style::default()).expect("thickened M renders");

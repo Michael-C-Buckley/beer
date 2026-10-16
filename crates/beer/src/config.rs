@@ -376,8 +376,8 @@ pub struct Main {
   pub ligatures:          bool,
   /// Font size in pixels.
   pub font_size:          u32,
-  /// Outline grid-fitting strength.
-  pub hinting:            Hinting,
+  /// Outline grid-fitting strength, following fontconfig when unset.
+  pub hinting:            Option<Hinting>,
   /// Pixels added to each cell's advance width; negative tightens the grid.
   pub adjust_cell_width:  i32,
   /// Pixels added to each cell's height; negative tightens line spacing.
@@ -431,7 +431,7 @@ impl Default for Main {
       font_variations:    Vec::new(),
       ligatures:          true,
       font_size:          16,
-      hinting:            Hinting::Normal,
+      hinting:            None,
       adjust_cell_width:  0,
       adjust_cell_height: 0,
       adjust_baseline:    0,

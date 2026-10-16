@@ -5,9 +5,9 @@
 //! fonts, a pre-multiplied BGRA bitmap. Layout is fixed-cell, so a glyph's own
 //! advance is never consulted - only the [`CellMetrics`] taken from the primary
 //! face. C interop goes through the `freetype`/`fontconfig` safe wrappers,
-//! except two spots that reach the raw `FreeType` API: reading a face's
-//! fixed-strike array (`nearest_strike`) and setting variable-font axes
-//! (`apply_variations`).
+//! except a few spots that reach the raw APIs: reading a face's fixed-strike
+//! array (`nearest_strike`), setting variable-font axes (`apply_variations`),
+//! and reading fontconfig's hinting switch (`fontconfig_hinting`).
 use std::{collections::HashMap, fmt, fs, num::NonZeroUsize, path::PathBuf};
 
 use flub::Error;
@@ -22,6 +22,7 @@ use raster::{
   adjust_metrics,
   cell_metrics,
   face_has_glyph,
+  fontconfig_hinting,
   is_join_control,
   parse_features,
   parse_variations,
@@ -79,7 +80,8 @@ pub struct FontOptions<'a> {
   /// Whether to shape runs (ligatures, contextual alternates).
   pub ligatures:          bool,
   pub size_px:            u32,
-  pub hinting:            Hinting,
+  /// Grid-fitting strength. `None` follows fontconfig for the primary family.
+  pub hinting:            Option<Hinting>,
   /// Pixels added to the cell advance width, height, and baseline offset.
   pub adjust_width:       i32,
   pub adjust_height:      i32,
@@ -103,7 +105,7 @@ impl<'a> FontOptions<'a> {
       features: &[],
       ligatures: true,
       size_px,
-      hinting: Hinting::Normal,
+      hinting: None,
       adjust_width: 0,
       adjust_height: 0,
       adjust_baseline: 0,
@@ -298,6 +300,10 @@ impl Fonts {
     };
 
     let size_px = options.size_px;
+    let hinting = options
+      .hinting
+      .or_else(|| fontconfig_hinting(&fontconfig, options.family, size_px))
+      .unwrap_or_default();
     let variations = parse_variations(options.variations);
     let regular = resolve_face(
       &library,
@@ -308,7 +314,12 @@ impl Fonts {
       &variations,
     )?;
     let metrics = adjust_metrics(
-      cell_metrics(&regular.face, options.family)?,
+      cell_metrics(
+        &regular.face,
+        options.family,
+        subpixel != Subpixel::None,
+        hinting,
+      )?,
       options.adjust_width,
       options.adjust_height,
       options.adjust_baseline,
@@ -328,7 +339,7 @@ impl Fonts {
       family: options.family.to_owned(),
       size_px,
       subpixel,
-      hinting: options.hinting,
+      hinting,
       thicken: options.thicken,
       metrics,
       style_family,

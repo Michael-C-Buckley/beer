@@ -33,6 +33,7 @@ calloop-wayland-source = "0.4.1"
 flate2 = "1.1.10"
 flub = "0.1.0"
 fontconfig = "0.11.0"
+fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.1" }
 freetype-rs = "0.38.0"
 harfbuzz_rs_now = "2.3.2"
 image = { version = "0.25.10", default-features = false, features = [

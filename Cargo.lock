@@ -84,6 +84,7 @@ dependencies = [
  "vte",
  "wayland-client",
  "wayland-protocols",
+ "yeslogic-fontconfig-sys",
 ]
 
 [[package]]

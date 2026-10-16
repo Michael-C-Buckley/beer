@@ -1,8 +1,18 @@
 //! Face resolution, metric calculation, and glyph rasterization.
 
-use std::ptr;
+use std::{ffi::CString, ptr};
 
-use fontconfig::Fontconfig;
+use fontconfig::{
+  FC_FAMILY,
+  FC_HINT_NONE,
+  FC_HINT_SLIGHT,
+  FC_HINT_STYLE,
+  FC_HINTING,
+  FC_PIXEL_SIZE,
+  Fontconfig,
+  Pattern,
+};
+use fontconfig_sys as fc_sys;
 use freetype::{
   Face,
   Library,
@@ -172,6 +182,46 @@ pub(super) fn resolve_face(
   })
 }
 
+/// Grid-fitting fontconfig selects for `family` at `size_px`, honouring
+/// `hinting` and `hintstyle` the way fcft-based terminals do.
+#[expect(
+  unsafe_code,
+  reason = "the fontconfig crate wraps no boolean pattern getter for \
+            FC_HINTING"
+)]
+pub(super) fn fontconfig_hinting(
+  fontconfig: &Fontconfig,
+  family: &str,
+  size_px: u32,
+) -> Option<Hinting> {
+  let name = CString::new(family).ok()?;
+  let mut pattern = Pattern::new(fontconfig).ok()?;
+  pattern.add_string(FC_FAMILY, &name).ok()?;
+  pattern
+    .add_integer(FC_PIXEL_SIZE, i32::try_from(size_px).ok()?)
+    .ok()?;
+  let matched = pattern.font_match().ok()?;
+  let mut enabled: fc_sys::FcBool = 1;
+  // SAFETY: `matched` is a live pattern for this call, FC_HINTING is a
+  // NUL-terminated object name, and `enabled` outlives the call.
+  let found = unsafe {
+    fc_sys::FcPatternGetBool(
+      matched.as_ptr().cast_mut(),
+      FC_HINTING.as_ptr(),
+      0,
+      &raw mut enabled,
+    )
+  };
+  if found == fc_sys::FcResultMatch && enabled == 0 {
+    return Some(Hinting::None);
+  }
+  match matched.get_int(FC_HINT_STYLE).ok()? {
+    FC_HINT_NONE => Some(Hinting::None),
+    FC_HINT_SLIGHT => Some(Hinting::Slight),
+    _ => Some(Hinting::Normal),
+  }
+}
+
 /// Set a face to `size_px`. Scalable faces size directly; bitmap-strike faces
 /// (e.g. colour-emoji fonts) cannot, so select the nearest available strike and
 /// let the renderer scale its glyphs into the cell.
@@ -243,6 +293,8 @@ pub(super) fn adjust_metrics(
 pub(super) fn cell_metrics(
   face: &Face,
   family: &str,
+  lcd: bool,
+  hinting: Hinting,
 ) -> Result<CellMetrics, FontError> {
   let metrics = face
     .size_metrics()
@@ -253,12 +305,13 @@ pub(super) fn cell_metrics(
   let height = u32::try_from((metrics.height >> 6).max(1)).unwrap_or(u32::MAX);
 
   // For a monospace face every advance is equal; measure one ASCII glyph.
+  // Unhinted advances stay fractional, so round up to keep glyphs inside.
   face.load_char(
     usize::try_from(u32::from('M')).unwrap_or(usize::MAX),
-    LoadFlag::DEFAULT,
+    load_flags(lcd, hinting) - LoadFlag::RENDER,
   )?;
-  let width =
-    u32::try_from((face.glyph().advance().x >> 6).max(1)).unwrap_or(u32::MAX);
+  let width = u32::try_from(((face.glyph().advance().x + 63) >> 6).max(1))
+    .unwrap_or(u32::MAX);
 
   // Scale the face's underline thickness (font units) to pixels via the size's
   // y-scale: `FT_MulFix` gives 26.6 pixels, then `>> 6`. Bitmap/colour faces

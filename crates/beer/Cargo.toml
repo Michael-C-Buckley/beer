@@ -19,6 +19,7 @@ caress.workspace                 = true
 flate2.workspace                 = true
 flub.workspace                   = true
 fontconfig.workspace             = true
+fontconfig-sys.workspace         = true
 freetype-rs.workspace            = true
 harfbuzz_rs_now.workspace        = true
 image.workspace                  = true

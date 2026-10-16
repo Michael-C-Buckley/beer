@@ -17,7 +17,7 @@
 # font-variations    = [  ]                   # variable-font axes, e.g. ["wght=550", "slnt=-8"]
 # font-size          = 16                     # pixels
 # ligatures          = true                   # shape runs for ligatures and contextual alternates
-# hinting            = "normal"               # grid-fitting: none, slight, or normal
+# hinting            = "normal"               # grid-fitting: none, slight, or normal (unset follows fontconfig)
 # adjust-cell-width  = 0                      # pixels added to the cell width; negative tightens
 # adjust-cell-height = 0                      # pixels added to the cell height
 # adjust-baseline    = 0                      # pixels the baseline shifts down within the cell
