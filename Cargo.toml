@@ -23,7 +23,7 @@ beer-wayland   = { path = "crates/beer-wayland", version = "0.12.0" }
 
 # Other dependencies
 anyhow = "1.0.104"
-calloop = { version = "0.14.4", features = [ "signals" ] }
+calloop = { version = "0.14.5", features = [ "signals" ] }
 calloop-wayland-source = "0.4.1"
 flate2 = "1.1.10"
 fontconfig = "0.11.0"
@@ -36,10 +36,10 @@ image = { version = "0.25.10", default-features = false, features = [
   "bmp",
   "webp",
 ] }
-libc = "0.2.189"
-lru = "0.18.4"
-pound = "0.1.6"
-rustix = { version = "1.1.4", features = [
+libc = "0.2.190"
+lru = "0.18.5"
+pound = "0.5.2"
+rustix = { version = "1.1.5", features = [
   "pty",
   "process",
   "termios",
@@ -50,8 +50,8 @@ rustix = { version = "1.1.4", features = [
 ] }
 serde = { version = "1.0.229", features = [ "derive" ] }
 serde_ignored = "0.1.14"
-thiserror = "2.0.20"
-toml = "1.1.5"
+thiserror = "2.0.21"
+toml = "1.1.8"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = [ "env-filter" ] }
 unicode-width = "0.2.2"
