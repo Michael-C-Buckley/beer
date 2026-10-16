@@ -299,10 +299,19 @@ pub(super) fn cell_metrics(
   let metrics = face
     .size_metrics()
     .ok_or_else(|| FontError::NoMetrics(family.to_owned()))?;
-  // FreeType reports these in 26.6 fixed point.
-  let ascent =
-    u32::try_from((metrics.ascender >> 6).max(1)).unwrap_or(u32::MAX);
-  let height = u32::try_from((metrics.height >> 6).max(1)).unwrap_or(u32::MAX);
+  // FreeType reports these in 26.6 fixed point. The TrueType driver rounds the
+  // size's ascender and descender to nearest, which can clip ink that reaches
+  // them, so scale the face's own values and round outward instead.
+  let (ascender, descender) = if face.is_scalable() {
+    let scale = |v: i16| (i64::from(v) * metrics.y_scale + 0x8000) >> 16;
+    (scale(face.ascender()), scale(face.descender()))
+  } else {
+    (metrics.ascender, metrics.descender)
+  };
+  let ascender = (ascender + 63) >> 6;
+  let extent = (ascender - (descender >> 6)).max(metrics.height >> 6);
+  let ascent = u32::try_from(ascender.max(1)).unwrap_or(u32::MAX);
+  let height = u32::try_from(extent.max(1)).unwrap_or(u32::MAX);
 
   // For a monospace face every advance is equal; measure one ASCII glyph.
   // Unhinted advances stay fractional, so round up to keep glyphs inside.
