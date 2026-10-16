@@ -9,10 +9,12 @@ readme                 = "README.md"
 
 [dependencies]
 anyhow.workspace                 = true
+beer-cli.workspace               = true
 beer-ipc.workspace               = true
 beer-protocols.workspace         = true
 beer-wayland.workspace           = true
 beer-window.workspace            = true
+caress.workspace                 = true
 calloop.workspace                = true
 calloop-wayland-source.workspace = true
 flate2.workspace                 = true

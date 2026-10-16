@@ -1,0 +1,13 @@
+[package]
+name                   = "beer-cli"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+description            = "Command-line interface definition for the beer terminal"
+
+[dependencies]
+pound.workspace = true
+
+[lints]
+workspace = true

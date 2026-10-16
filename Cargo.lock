@@ -61,12 +61,14 @@ name = "beer"
 version = "0.12.0"
 dependencies = [
  "anyhow",
+ "beer-cli",
  "beer-ipc",
  "beer-protocols",
  "beer-wayland",
  "beer-window",
  "calloop",
  "calloop-wayland-source",
+ "caress",
  "flate2",
  "fontconfig",
  "freetype-rs",
@@ -88,6 +90,13 @@ dependencies = [
  "vte",
  "wayland-client",
  "wayland-protocols",
+]
+
+[[package]]
+name = "beer-cli"
+version = "0.12.0"
+dependencies = [
+ "pound",
 ]
 
 [[package]]
@@ -184,6 +193,15 @@ dependencies = [
  "rustix",
  "wayland-backend",
  "wayland-client",
+]
+
+[[package]]
+name = "caress"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a7a3dddc4eee1160dd0e172d3c16ea5a030c691cb1391cd4177169717037e32"
+dependencies = [
+ "pound",
 ]
 
 [[package]]

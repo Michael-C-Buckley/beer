@@ -13,43 +13,14 @@ mod vt;
 
 use std::{env, io, path::PathBuf, process::ExitCode};
 
+use beer_cli::Cli;
 use beer_ipc as ipc;
 use pound::Parse;
 
 use crate::config::Config;
 
-/// A fast, software-rendered, Wayland-native terminal emulator.
-#[derive(Parse)]
-#[pound(name = "beer")]
-struct Cli {
-  /// Run as a daemon hosting multiple windows.
-  #[pound(long)]
-  server:            bool,
-  /// Always run a private window, never connect to a running server.
-  #[pound(long)]
-  no_daemon:         bool,
-  /// Path to a config file (default: `$XDG_CONFIG_HOME/beer/beer.toml`).
-  /// Repeatable; later files take priority over earlier ones.
-  #[pound(long)]
-  config:            Vec<PathBuf>,
-  /// Initial title for the new window.
-  #[pound(long)]
-  title:             Option<String>,
-  /// Wayland `app_id` for the new window.
-  #[pound(long)]
-  app_id:            Option<String>,
-  /// Start in this directory instead of the current directory.
-  #[pound(long)]
-  working_directory: Option<PathBuf>,
-  /// Keep the window open after the command exits.
-  #[pound(long)]
-  hold:              bool,
-  /// Command and arguments to execute instead of the login shell.
-  #[pound(trailing)]
-  command:           Vec<String>,
-}
-
 fn main() -> ExitCode {
+  caress::handle(Cli::SPEC);
   init_logging();
   match run(Cli::parse()) {
     Ok(code) => code,
