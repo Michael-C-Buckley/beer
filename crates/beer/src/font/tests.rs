@@ -146,7 +146,12 @@ fn shapes_a_simple_cluster() {
     .expect("monospace shapes 'a'");
   assert_eq!(shaped.glyphs.len(), 1);
   let g = f
-    .glyph_indexed(shaped.face_idx, shaped.glyphs[0].gid, Style::default())
+    .glyph_indexed(
+      shaped.face_idx,
+      shaped.glyphs[0].gid,
+      Style::default(),
+      Some(1),
+    )
     .expect("rasterize shaped glyph");
   match &g.data {
     GlyphData::Mask(px) | GlyphData::Lcd(px) => {

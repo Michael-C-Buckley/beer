@@ -3,11 +3,12 @@
 //! fontconfig resolves family names and performs per-codepoint fallback;
 //! `FreeType` rasterizes each glyph to an 8-bit coverage mask or, for colour
 //! fonts, a pre-multiplied BGRA bitmap. Layout is fixed-cell, so a glyph's own
-//! advance is never consulted - only the [`CellMetrics`] taken from the primary
-//! face. C interop goes through the `freetype`/`fontconfig` safe wrappers,
-//! except a few spots that reach the raw APIs: reading a face's fixed-strike
-//! array (`nearest_strike`), setting variable-font axes (`apply_variations`),
-//! and reading fontconfig's hinting switch (`fontconfig_hinting`).
+//! advance only matters when a fallback glyph is too wide for its cells and is
+//! narrowed to fit the [`CellMetrics`] taken from the primary face. C interop
+//! goes through the `freetype`/`fontconfig` safe wrappers, except a few spots
+//! that reach the raw APIs: reading a face's fixed-strike array
+//! (`nearest_strike`), setting variable-font axes (`apply_variations`), and
+//! reading fontconfig's hinting switch (`fontconfig_hinting`).
 use std::{collections::HashMap, fmt, fs, num::NonZeroUsize, path::PathBuf};
 
 use flub::Error;
@@ -15,6 +16,7 @@ use fontconfig::{CharSet, Fontconfig, Pattern};
 use freetype::{Face, LcdFilter, Library};
 use harfbuzz_rs_now as harfbuzz;
 use lru::LruCache;
+use unicode_width::UnicodeWidthChar;
 
 mod raster;
 
@@ -260,8 +262,8 @@ pub struct Fonts {
   fallbacks:         HashMap<PathBuf, usize>,
   /// Glyphs keyed by `char` (the common, unshaped path).
   cache:             LruCache<(char, usize), Glyph>,
-  /// Glyphs keyed by `(glyph index, face, style)` (the shaped path).
-  gcache:            LruCache<(u32, usize, usize), Glyph>,
+  /// Glyphs keyed by `(glyph index, face, style, span)` (the shaped path).
+  gcache:            LruCache<(u32, usize, usize, Option<u32>), Glyph>,
   /// Shaped clusters keyed by `(cluster string, style)`.
   shape_cache:       LruCache<(Box<str>, usize), Option<ShapedCluster>>,
   /// Shaped runs keyed by `(run string, style)`.
@@ -385,7 +387,9 @@ impl Fonts {
       // variant (most monospace families ship both).
       let (synth_bold, synth_italic) = synth_flags(face, style);
       let bold = synth_bold || self.thicken;
-      let glyph = rasterize(face, c, bold, synth_italic, lcd, self.hinting)?;
+      let span = self.span(idx, if c.width() == Some(2) { 2 } else { 1 });
+      let glyph =
+        rasterize(face, c, bold, synth_italic, lcd, self.hinting, span)?;
       self.cache.put(key, glyph);
     }
     self.cache.get(&key).ok_or(FontError::CacheInvariant)
@@ -393,24 +397,40 @@ impl Fonts {
 
   /// Return the rasterized glyph for glyph index `gid` in `face_idx`,
   /// rasterizing and caching on first use. Used by the shaped path, where
-  /// `HarfBuzz` has already chosen the face and glyph.
+  /// `HarfBuzz` has already chosen the face and glyph. `cells` is how many
+  /// cells the glyph must fit, or `None` to keep its natural width.
   pub fn glyph_indexed(
     &mut self,
     face_idx: usize,
     gid: u32,
     style: Style,
+    cells: Option<u32>,
   ) -> Result<&Glyph, FontError> {
-    let key = (gid, face_idx, style.index());
+    let span = cells.and_then(|n| self.span(face_idx, n));
+    let key = (gid, face_idx, style.index(), span);
     if self.gcache.get(&key).is_none() {
       let lcd = self.subpixel != Subpixel::None;
       let face = &self.faces[face_idx].face;
       let (synth_bold, synth_italic) = synth_flags(face, style);
       let bold = synth_bold || self.thicken;
-      let glyph =
-        rasterize_index(face, gid, bold, synth_italic, lcd, self.hinting)?;
+      let glyph = rasterize_index(
+        face,
+        gid,
+        bold,
+        synth_italic,
+        lcd,
+        self.hinting,
+        span,
+      )?;
       self.gcache.put(key, glyph);
     }
     self.gcache.get(&key).ok_or(FontError::CacheInvariant)
+  }
+
+  /// Width a glyph from `face_idx` must fit, in pixels. The configured faces
+  /// define the grid and are never narrowed.
+  fn span(&self, face_idx: usize, cells: u32) -> Option<u32> {
+    (!self.styled.contains(&Some(face_idx))).then(|| self.metrics.width * cells)
   }
 
   /// Rasterize `c` in `style` at `scale` times the base size, uncached.

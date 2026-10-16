@@ -349,11 +349,18 @@ pub(super) fn rasterize(
   synth_italic: bool,
   lcd: bool,
   hinting: Hinting,
+  span: Option<u32>,
 ) -> Result<Glyph, FontError> {
+  let code = usize::try_from(u32::from(c)).unwrap_or(usize::MAX);
   let flags = load_flags(lcd, hinting);
-  rasterize_with(face, synth_bold, synth_italic, |face| {
-    face.load_char(usize::try_from(u32::from(c)).unwrap_or(usize::MAX), flags)
-  })
+  rasterize_fit(
+    face,
+    synth_bold,
+    synth_italic,
+    flags,
+    span,
+    |face, flags| face.load_char(code, flags),
+  )
 }
 
 /// Rasterize by glyph index rather than character (the shaped path).
@@ -364,11 +371,56 @@ pub(super) fn rasterize_index(
   synth_italic: bool,
   lcd: bool,
   hinting: Hinting,
+  span: Option<u32>,
 ) -> Result<Glyph, FontError> {
   let flags = load_flags(lcd, hinting);
-  rasterize_with(face, synth_bold, synth_italic, |face| {
-    face.load_glyph(gid, flags)
-  })
+  rasterize_fit(
+    face,
+    synth_bold,
+    synth_italic,
+    flags,
+    span,
+    |face, flags| face.load_glyph(gid, flags),
+  )
+}
+
+/// Rasterize, narrowing the outline when its advance overflows `span` pixels.
+/// A fallback face's glyph can be wider than the cells it occupies (a
+/// proportional em dash is a full em). An embedded bitmap strike ignores the
+/// transform, so take the outline instead unless the glyph has none.
+fn rasterize_fit(
+  face: &Face,
+  synth_bold: bool,
+  synth_italic: bool,
+  mut flags: LoadFlag,
+  span: Option<u32>,
+  load: impl Fn(&Face, LoadFlag) -> Result<(), freetype::Error>,
+) -> Result<Glyph, FontError> {
+  let mut matrix = synth_italic.then(shear_matrix);
+  if let Some(span) = span
+    && face.is_scalable()
+  {
+    load(face, flags - LoadFlag::RENDER)?;
+    let advance = face.glyph().advance().x;
+    let fit = (i64::from(span) << 6) - if synth_bold { 64 } else { 0 };
+    if advance > fit {
+      flags |= LoadFlag::NO_BITMAP;
+      let base = matrix.unwrap_or_else(identity_matrix);
+      matrix = Some(Matrix {
+        xx: base.xx * fit / advance,
+        xy: base.xy * fit / advance,
+        ..base
+      });
+    }
+  }
+  let glyph =
+    rasterize_with(face, synth_bold, matrix, |face| load(face, flags))?;
+  if glyph.width == 0 && flags.contains(LoadFlag::NO_BITMAP) {
+    let shear = synth_italic.then(shear_matrix);
+    let flags = flags - LoadFlag::NO_BITMAP;
+    return rasterize_with(face, synth_bold, shear, |face| load(face, flags));
+  }
+  Ok(glyph)
 }
 
 /// Load flags for a normal render: `TARGET_LCD` requests horizontal subpixel
@@ -454,16 +506,16 @@ pub(super) fn rasterize_scaled(
 pub(super) fn rasterize_with(
   face: &Face,
   synth_bold: bool,
-  synth_italic: bool,
+  matrix: Option<Matrix>,
   load: impl FnOnce(&Face) -> Result<(), freetype::Error>,
 ) -> Result<Glyph, FontError> {
   // A shear transform fakes italics on a face that has no real oblique. It is
   // applied to the outline at load time, so reset it immediately after.
-  if synth_italic {
-    face.set_transform(&mut shear_matrix(), &mut Vector { x: 0, y: 0 });
+  if let Some(mut matrix) = matrix {
+    face.set_transform(&mut matrix, &mut Vector { x: 0, y: 0 });
   }
   let result = load(face);
-  if synth_italic {
+  if matrix.is_some() {
     face.set_transform(&mut identity_matrix(), &mut Vector { x: 0, y: 0 });
   }
   result?;

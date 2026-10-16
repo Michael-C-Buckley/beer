@@ -294,9 +294,19 @@ impl Renderer {
       };
       if let Some(shaped) = shaped {
         let sub = self.sub_mode(opaque_bg);
+        // HarfBuzz placed any marks against the base's natural advance, so
+        // narrowing the base would strand them.
+        let fit = (shaped.glyphs.len() == 1).then(|| {
+          let wide = cells
+            .get(x + 1)
+            .is_some_and(|next| next.flags.contains(Flags::WIDE_CONT));
+          if wide { 2 } else { 1 }
+        });
         for placed in &shaped.glyphs {
           if let Ok(glyph) =
-            self.fonts.glyph_indexed(shaped.face_idx, placed.gid, style)
+            self
+              .fonts
+              .glyph_indexed(shaped.face_idx, placed.gid, style, fit)
           {
             blit_glyph(
               &mut canvas,
@@ -326,7 +336,7 @@ impl Renderer {
         let sub = self.sub_mode(opaque_bg);
         for &(gid, gx, gy) in &sc.glyphs {
           if let Ok(glyph) =
-            self.fonts.glyph_indexed(sc.face_idx, gid, sc.style)
+            self.fonts.glyph_indexed(sc.face_idx, gid, sc.style, None)
           {
             blit_glyph(
               &mut canvas,
