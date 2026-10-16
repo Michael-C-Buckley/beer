@@ -19,8 +19,26 @@ allow = [
 version = 2
 
 [bans]
+deny = [
+  { crate = "clap", reason = "Use pound for command-line parsing." },
+  { crate = "dirs", reason = "Use etcetera or implement the required directory lookup directly." },
+  { crate = "zbus", reason = "Use dbus for D-Bus communication." },
+  { crate = "rand", reason = "Use getrandom for OS-provided random bytes, or allow explicitly" },
+
+  { crate = "base64", reason = "Use data-encoding for base64 encoding and decoding." },
+  { crate = "sha256", reason = "Use hmac-sha256 for hashing and data-encoding for digest encoding." },
+  { crate = "sha2", reason = "Use hmac-sha256 for SHA-256 hashing." },
+
+  { crate = "anyhow", reason = "Use misstep for error handling." },
+  { crate = "color-eyre", reason = "Use misstep for error handling and reporting." },
+  { crate = "eyre", reason = "Use misstep for error handling and reporting." },
+  { crate = "thiserror", reason = "Use flub for error type definitions." },
+
+  { crate = "time", reason = "Use jiff for date and time handling." },
+  { crate = "chrono", reason = "Use jiff for date and time handling." },
+]
 multiple-versions = "warn"
-wildcards         = "allow"
+wildcards = "deny"
 
 [sources]
 unknown-git      = "deny"
