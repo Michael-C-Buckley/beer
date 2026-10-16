@@ -72,7 +72,7 @@ impl App {
     }) {
       Ok(pty) => pty,
       Err(err) => {
-        tracing::error!("spawn shell: {err:#}");
+        tracing::error!("spawn shell: {err}");
         self.close(ctx, id);
         return;
       },

@@ -10,7 +10,7 @@ publish                = false
 [dependencies]
 beer-cli.workspace = true
 caress.workspace   = true
-jiff.workspace      = true
+jiff.workspace     = true
 pound.workspace    = true
 
 [lints]

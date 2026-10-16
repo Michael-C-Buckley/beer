@@ -756,8 +756,8 @@ impl App {
   }
 
   /// Build a renderer rasterized for `scale120` at the current font size.
-  fn build_renderer(&self, scale120: u32) -> anyhow::Result<Renderer> {
-    use anyhow::Context as _;
+  fn build_renderer(&self, scale120: u32) -> misstep::Result<Renderer> {
+    use misstep::ResultExt as _;
     let px = phys_at(self.font_size, scale120).max(1);
     let fonts = Fonts::new(&font_options(&self.config.main, px, scale120))
       .context("load font")?;
@@ -781,7 +781,7 @@ impl App {
           self.renderers.insert(scale, renderer);
         },
         Err(err) => {
-          tracing::warn!("rasterize font: {err:#}");
+          tracing::warn!("rasterize font: {err}");
           return;
         },
       }

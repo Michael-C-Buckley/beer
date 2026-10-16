@@ -25,7 +25,7 @@ fn main() -> ExitCode {
   match run(Cli::parse()) {
     Ok(code) => code,
     Err(err) => {
-      tracing::error!("{err:#}");
+      tracing::error!("{err}");
       ExitCode::FAILURE
     },
   }
@@ -41,7 +41,7 @@ fn init_logging() {
   fmt().with_env_filter(filter).with_writer(io::stderr).init();
 }
 
-fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+fn run(cli: Cli) -> misstep::Result<ExitCode> {
   // A plain `beer` prefers a running server: forward the request and mirror the
   // window's exit status. `--no-daemon` and `--server` opt out.
   if !cli.server && !cli.no_daemon {

@@ -10,11 +10,11 @@
 //! (`apply_variations`).
 use std::{collections::HashMap, fmt, fs, num::NonZeroUsize, path::PathBuf};
 
+use flub::Error;
 use fontconfig::{CharSet, Fontconfig, Pattern};
 use freetype::{Face, LcdFilter, Library};
 use harfbuzz_rs_now as harfbuzz;
 use lru::LruCache;
-use thiserror::Error;
 
 mod raster;
 

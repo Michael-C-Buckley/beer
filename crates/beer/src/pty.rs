@@ -13,7 +13,7 @@ use std::{
   process::{Child, Command, ExitStatus, Stdio},
 };
 
-use anyhow::Context;
+use misstep::ResultExt as _;
 use rustix::{
   pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt},
   termios::{Winsize, tcsetwinsize},
@@ -74,7 +74,7 @@ impl Pty {
     reason = "launching the configured shell and configuring its controlling \
               terminal are PTY boundaries"
   )]
-  pub fn spawn(options: SpawnOptions<'_>) -> anyhow::Result<Self> {
+  pub fn spawn(options: SpawnOptions<'_>) -> misstep::Result<Self> {
     let SpawnOptions {
       cols,
       rows,
@@ -192,7 +192,7 @@ impl Pty {
     cols: u16,
     rows: u16,
     cell: (u16, u16),
-  ) -> anyhow::Result<()> {
+  ) -> misstep::Result<()> {
     set_winsize(&self.master, cols, rows, cell)
   }
 
@@ -270,7 +270,7 @@ fn set_winsize(
   cols: u16,
   rows: u16,
   cell: (u16, u16),
-) -> anyhow::Result<()> {
+) -> misstep::Result<()> {
   let ws = Winsize {
     ws_row:    rows,
     ws_col:    cols,
@@ -279,7 +279,9 @@ fn set_winsize(
     ws_xpixel: cols.saturating_mul(cell.0),
     ws_ypixel: rows.saturating_mul(cell.1),
   };
-  tcsetwinsize(master.as_fd(), ws).context("set pty winsize")
+  tcsetwinsize(master.as_fd(), ws)
+    .context("set pty winsize")
+    .erase()
 }
 
 /// The current user's login shell from the passwd database via `getpwuid_r`.

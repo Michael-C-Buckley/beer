@@ -39,12 +39,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -60,7 +54,6 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "beer"
 version = "0.12.0"
 dependencies = [
- "anyhow",
  "beer-cli",
  "beer-ipc",
  "beer-protocols",
@@ -70,18 +63,19 @@ dependencies = [
  "calloop-wayland-source",
  "caress",
  "flate2",
+ "flub",
  "fontconfig",
  "freetype-rs",
  "harfbuzz_rs_now",
  "image",
  "libc",
  "lru",
+ "misstep",
  "pound",
  "rustix",
  "serde",
  "serde_ignored",
  "smithay-client-toolkit",
- "thiserror",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -118,11 +112,11 @@ dependencies = [
 name = "beer-wayland"
 version = "0.12.0"
 dependencies = [
- "anyhow",
  "beer-protocols",
  "beer-window",
  "calloop",
  "calloop-wayland-source",
+ "misstep",
  "rustix",
  "smithay-client-toolkit",
  "tracing",
@@ -460,6 +454,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "flub"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8dafd7b8315f0512f6cc3ce477bd02462188dabf194c678d3bb8dd803a20db27"
+dependencies = [
+ "flub-derive",
+]
+
+[[package]]
+name = "flub-derive"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0c21917c538f4d0ad7e7e0019ed0ce3a287c0573a29ced48fbc641cf93ae245"
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -731,6 +740,12 @@ dependencies = [
  "adler2",
  "simd-adler32",
 ]
+
+[[package]]
+name = "misstep"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54945ebe59d50ffb617d2381f24f2456dd71aa900b0f5a5068d0d67c05b1ed44"
 
 [[package]]
 name = "moxcms"

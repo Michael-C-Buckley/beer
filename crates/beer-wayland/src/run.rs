@@ -4,13 +4,13 @@
 
 use std::collections::HashMap;
 
-use anyhow::Context as _;
 use beer_window::{App, WindowId};
 use calloop::{
   EventLoop,
   signals::{Signal, Signals},
 };
 use calloop_wayland_source::WaylandSource;
+use misstep::ResultExt as _;
 use smithay_client_toolkit::{
   activation::ActivationState,
   compositor::CompositorState,
@@ -65,7 +65,7 @@ where
 ///
 /// Fails if the compositor connection, registry, required globals, or the event
 /// loop cannot be initialised.
-pub fn run(app: Box<dyn App>) -> anyhow::Result<u8> {
+pub fn run(app: Box<dyn App>) -> misstep::Result<u8> {
   let conn =
     Connection::connect_to_env().context("connect to Wayland compositor")?;
   let (globals, event_queue) =
@@ -76,7 +76,7 @@ pub fn run(app: Box<dyn App>) -> anyhow::Result<u8> {
     EventLoop::try_new().context("create calloop event loop")?;
   WaylandSource::new(conn, event_queue)
     .insert(event_loop.handle())
-    .map_err(|e| anyhow::anyhow!("insert Wayland source: {e}"))?;
+    .map_err(|e| misstep::report!("insert Wayland source: {e}"))?;
 
   let compositor =
     CompositorState::bind(&globals, &qh).context("compositor not available")?;

@@ -8,11 +8,11 @@ description            = "Wayland backend implementing beer-window for the beer 
 readme                 = "README.md"
 
 [dependencies]
-anyhow.workspace                 = true
 beer-protocols.workspace         = true
 beer-window.workspace            = true
 calloop.workspace                = true
 calloop-wayland-source.workspace = true
+misstep.workspace                = true
 rustix.workspace                 = true
 smithay-client-toolkit.workspace = true
 tracing.workspace                = true

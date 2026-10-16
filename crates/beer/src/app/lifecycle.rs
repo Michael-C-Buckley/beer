@@ -19,8 +19,8 @@ impl App {
     config_paths: Vec<PathBuf>,
     server: bool,
     initial: ipc::OpenRequest,
-  ) -> anyhow::Result<Self> {
-    use anyhow::Context as _;
+  ) -> misstep::Result<Self> {
+    use misstep::ResultExt as _;
     // Validate the font up front by building the scale-1.0 renderer; other
     // output scales get their own renderer lazily (never re-rasterized on a
     // window switch).
