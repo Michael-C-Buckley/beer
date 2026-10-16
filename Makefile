@@ -21,24 +21,41 @@ INSTALL ?= install
 
 APPID := dev.notashelf.beer
 
-.PHONY: all build man install install-bin install-man install-terminfo \
-        install-desktop install-doc uninstall clean
+GENERATEDDIR := target/generated
+COMPLETIONS := beer.bash _beer beer.fish beer.nu beer.elv beer.ps1
+GENERATED := $(addprefix $(GENERATEDDIR)/completions/,$(COMPLETIONS)) \
+             $(GENERATEDDIR)/man/beer.1
+XTASK := $(CARGO) run --quiet --locked --package xtask --
+
+.PHONY: all build generate man install install-bin install-man install-completions \
+        install-terminfo install-desktop install-doc uninstall clean
 
 all: build
 
-build:
+build: generate
 	$(CARGO) build --release --locked
 
-man: beer.1 beer.toml.5 beer-themes.7
+generate: $(GENERATED)
 
-beer.1: doc/beer.1.scd
-	$(SCDOC) < $< > $@
+$(GENERATED) &: Cargo.toml Cargo.lock \
+               crates/beer-cli/Cargo.toml crates/beer-cli/src/lib.rs \
+               xtask/Cargo.toml xtask/src/main.rs
+	$(XTASK) generate $(GENERATEDDIR)
+
+man: beer.1 beer.toml.5 beer-themes.7 beer.7
+
+beer.1: $(GENERATEDDIR)/man/beer.1
+	cp $(GENERATEDDIR)/man/beer.1 $@
 beer.toml.5: doc/beer.toml.5.scd
 	$(SCDOC) < $< > $@
 beer-themes.7: doc/beer-themes.7.scd
 	$(SCDOC) < $< > $@
+beer.7: doc/beer.7.scd
+  pkg-config,
+	$(SCDOC) < $< > $@
 
-install: install-bin install-man install-terminfo install-desktop install-doc
+install: install-bin install-man install-completions install-terminfo \
+         install-desktop install-doc
 
 install-bin: build
 	$(INSTALL) -Dm755 target/release/beer $(BINDIR)/beer
@@ -47,6 +64,15 @@ install-man: man
 	$(INSTALL) -Dm644 beer.1 $(MANDIR)/man1/beer.1
 	$(INSTALL) -Dm644 beer.toml.5 $(MANDIR)/man5/beer.toml.5
 	$(INSTALL) -Dm644 beer-themes.7 $(MANDIR)/man7/beer-themes.7
+	$(INSTALL) -Dm644 beer.7 $(MANDIR)/man7/beer.7
+
+install-completions: generate
+	$(INSTALL) -Dm644 $(GENERATEDDIR)/completions/beer.bash \
+	  $(DESTDIR)$(PREFIX)/share/bash-completion/completions/beer
+	$(INSTALL) -Dm644 $(GENERATEDDIR)/completions/_beer \
+	  $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_beer
+	$(INSTALL) -Dm644 $(GENERATEDDIR)/completions/beer.fish \
+	  $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/beer.fish
 
 install-terminfo:
 	$(TIC) -x -o $(TERMINFODIR) terminfo/beer.info
@@ -61,9 +87,13 @@ install-doc:
 uninstall:
 	$(RM) $(BINDIR)/beer
 	$(RM) $(MANDIR)/man1/beer.1 $(MANDIR)/man5/beer.toml.5 $(MANDIR)/man7/beer-themes.7
+	$(RM) $(MANDIR)/man7/beer.7
+	$(RM) $(DESTDIR)$(PREFIX)/share/bash-completion/completions/beer
+	$(RM) $(DESTDIR)$(PREFIX)/share/zsh/site-functions/_beer
+	$(RM) $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/beer.fish
 	$(RM) $(APPDIR)/$(APPID).desktop $(ICONDIR)/$(APPID).svg
 	$(RM) $(DOCDIR)/beer.toml.example
 
 clean:
-	$(RM) beer.1 beer.toml.5 beer-themes.7
+	$(RM) beer.1 beer.toml.5 beer-themes.7 beer.7
 	$(CARGO) clean
