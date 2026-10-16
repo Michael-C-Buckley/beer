@@ -127,10 +127,25 @@ impl Chord {
     {
       return false;
     }
+    let keypad = matches!(
+      (self.key, event.keysym),
+      (Keysym::Page_Up, Keysym::KP_Prior)
+        | (Keysym::Page_Down, Keysym::KP_Next)
+        | (Keysym::Home, Keysym::KP_Home)
+        | (Keysym::End, Keysym::KP_End)
+        | (Keysym::Insert, Keysym::KP_Insert)
+        | (Keysym::Delete, Keysym::KP_Delete)
+        | (Keysym::Up, Keysym::KP_Up)
+        | (Keysym::Down, Keysym::KP_Down)
+        | (Keysym::Left, Keysym::KP_Left)
+        | (Keysym::Right, Keysym::KP_Right)
+        | (Keysym::Return, Keysym::KP_Enter)
+    );
     // xkb turns Shift+Tab into `ISO_Left_Tab`.
     let tabbed = self.key == Keysym::Tab
       && matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab);
-    tabbed
+    keypad
+      || tabbed
       || event.keysym == self.key
       || matches!(
           (self.key.key_char(), event.keysym.key_char()),
@@ -483,6 +498,28 @@ mod tests {
     assert_eq!(b.action(&key(Keysym::C), mods), Some(Action::Copy));
     // Without the right modifiers, no match.
     assert_eq!(b.action(&key(Keysym::C), NONE), None);
+  }
+
+  #[test]
+  fn keypad_page_up_matches_page_up_chord() {
+    let b = Bindings::from_config(
+      &HashMap::new(),
+      &HashMap::new(),
+      &HashMap::new(),
+      false,
+    );
+    let shift = Modifiers {
+      shift: true,
+      ..NONE
+    };
+    assert_eq!(
+      b.action(&key(Keysym::KP_Prior), shift),
+      Some(Action::ScrollPageUp)
+    );
+    assert_eq!(
+      b.action(&key(Keysym::KP_Next), shift),
+      Some(Action::ScrollPageDown)
+    );
   }
 
   #[test]
