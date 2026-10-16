@@ -123,11 +123,21 @@ impl Perform for Term {
     &mut self,
     params: &Params,
     intermediates: &[u8],
-    _ignore: bool,
+    ignore: bool,
     action: char,
   ) {
+    if ignore {
+      tracing::trace!("overlong CSI {action:?} {intermediates:?}");
+      return;
+    }
     let private = intermediates.first() == Some(&b'?');
     match action {
+      // private finals, irrelevant
+      _ if !intermediates.is_empty()
+        && "@ABCDEFGHLMPSTX`abdefgmst".contains(action) =>
+      {
+        tracing::trace!("unhandled CSI {action:?} {intermediates:?}");
+      },
       'A' => self.grid.cursor_up(n(params, 0, 1)),
       'B' | 'e' => self.grid.cursor_down(n(params, 0, 1)),
       'C' | 'a' => self.grid.cursor_fwd(n(params, 0, 1)),
@@ -159,7 +169,7 @@ impl Perform for Term {
       'z' if intermediates.contains(&b'$') => self.decera(params),
       'v' if intermediates.contains(&b'$') => self.deccra(params),
       'r' if intermediates.contains(&b'$') => self.deccara(params),
-      'r' => {
+      'r' if intermediates.is_empty() => {
         let top = n(params, 0, 1) - 1;
         let bottom = match params.iter().nth(1).and_then(|p| p.first().copied())
         {
