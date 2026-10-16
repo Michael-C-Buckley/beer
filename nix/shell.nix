@@ -2,12 +2,13 @@
   mkShell,
   rustc,
   cargo,
+  pkg-config,
   rust-analyzer,
   rustfmt,
   clippy,
   taplo,
   cargo-deny,
-  pkg-config,
+  cargo-nextest,
   ncurses,
   scdoc,
   wayland,
@@ -25,14 +26,18 @@ mkShell {
   nativeBuildInputs = [
     cargo
     rustc
+    pkg-config
+
     clippy
     (rustfmt.override {asNightly = true;})
     taplo
     rust-analyzer
+
     cargo-deny
-    pkg-config
+    cargo-nextest
+
     ncurses # tic, to compile the terminfo entry
-    scdoc # generate man pages from doc/*.scd
+    scdoc # generate configuration and theme man pages from doc/*.scd
   ];
 
   buildInputs = [
@@ -49,6 +54,7 @@ mkShell {
   # the system one, so TERM=beer resolves inside the shell (and for the shell
   # beer spawns, which inherits this env). The trailing ':' keeps the system
   # database on the search path.
+  # XXX: I hate this, actually.
   shellHook = ''
     if tic -x -o "$PWD/.terminfo" terminfo/beer.info 2>/dev/null; then
       export TERMINFO_DIRS="$PWD/.terminfo:"
