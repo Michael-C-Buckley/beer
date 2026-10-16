@@ -9,6 +9,7 @@
 mod ctx;
 mod handlers;
 mod handlers_dispatch;
+mod ime;
 mod present;
 mod run;
 mod state;

@@ -80,15 +80,10 @@ use wayland_protocols::wp::{
     self,
     WpFractionalScaleV1,
   },
-  text_input::zv3::client::zwp_text_input_v3::{
-    self,
-    ContentHint,
-    ContentPurpose,
-    ZwpTextInputV3,
-  },
+  text_input::zv3::client::zwp_text_input_v3::{self, ZwpTextInputV3},
 };
 
-use crate::state::WaylandState;
+use crate::{ime::TextInput, state::WaylandState};
 
 /// Map a Wayland button code to a neutral [`PointerButton`].
 #[expect(
@@ -271,7 +266,8 @@ impl SeatHandler for WaylandState {
       if self.plat.seats[i].text_input.is_none()
         && let Some(mgr) = self.plat.text_input_manager.as_ref()
       {
-        self.plat.seats[i].text_input = Some(mgr.get_text_input(&seat, qh, ()));
+        self.plat.seats[i].text_input =
+          Some(TextInput::new(mgr.get_text_input(&seat, qh, ())));
       }
     }
     if capability == Capability::Pointer && self.plat.seats[i].pointer.is_none()
@@ -878,19 +874,34 @@ impl Dispatch<ZwpTextInputV3, ()> for WaylandState {
     _: &QueueHandle<Self>,
   ) {
     use zwp_text_input_v3::Event;
-    let Some(id) = state.plat.focused_id() else {
+    let entered = match &event {
+      Event::Enter { surface } => state.plat.window_id_for_surface(surface),
+      _ => None,
+    };
+    let Some(input) = state
+      .plat
+      .seats
+      .iter_mut()
+      .filter_map(|seat| seat.text_input.as_mut())
+      .find(|input| input.proxy() == ti)
+    else {
       return;
     };
+    let id = match &event {
+      Event::Enter { .. } => {
+        let Some(id) = entered else { return };
+        input.enter(id);
+        Some(id)
+      },
+      Event::Leave { .. } => input.leave(),
+      _ => input.focus(),
+    };
+    let Some(id) = id else { return };
     match event {
       Event::Enter { .. } => {
-        ti.enable();
-        ti.set_content_type(ContentHint::None, ContentPurpose::Terminal);
-        ti.commit();
         state.app.on_ime(&mut state.plat, id, ImeEvent::Enable);
       },
       Event::Leave { .. } => {
-        ti.disable();
-        ti.commit();
         state.app.on_ime(&mut state.plat, id, ImeEvent::Disable);
       },
       Event::PreeditString { text, .. } => {

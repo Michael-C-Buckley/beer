@@ -60,12 +60,11 @@ use wayland_protocols::wp::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
     zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
   },
-  text_input::zv3::client::{
-    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::ZwpTextInputV3,
-  },
+  text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
   viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
+
+use crate::ime::TextInput;
 
 /// Buffers kept for double/triple buffering before waiting for a release.
 pub const MAX_BUFFERS: usize = 3;
@@ -91,7 +90,7 @@ pub struct SeatData {
   pub cursor_shape_device: Option<WpCursorShapeDeviceV1>,
   pub data_device:         Option<DataDevice>,
   pub primary_device:      Option<PrimarySelectionDevice>,
-  pub text_input:          Option<ZwpTextInputV3>,
+  pub text_input:          Option<TextInput>,
   pub touch:               Option<WlTouch>,
 }
 

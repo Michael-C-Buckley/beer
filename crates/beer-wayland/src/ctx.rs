@@ -229,12 +229,13 @@ impl WindowCtx for Platform {
     }
   }
 
-  fn set_ime_cursor(&mut self, _id: WindowId, x: i32, y: i32, w: i32, h: i32) {
-    if let Some(seat) = self.seats.get(self.active_seat)
-      && let Some(ti) = seat.text_input.as_ref()
+  fn set_ime_cursor(&mut self, id: WindowId, x: i32, y: i32, w: i32, h: i32) {
+    for input in self
+      .seats
+      .iter_mut()
+      .filter_map(|seat| seat.text_input.as_mut())
     {
-      ti.set_cursor_rectangle(x, y, w.max(1), h.max(1));
-      ti.commit();
+      input.set_cursor(id, (x, y, w, h));
     }
   }
 
