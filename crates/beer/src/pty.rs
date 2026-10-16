@@ -155,11 +155,21 @@ impl Pty {
             .env_remove("LINES")
             .env_remove("TERMCAP");
 
-    // SAFETY: setsid and the TIOCSCTTY ioctl are async-signal-safe raw
-    // syscalls; ctty is a valid fd captured by move. We touch no parent
-    // heap state, satisfying pre_exec's contract.
+    // calloop blocks its watched signals in the parent. Clear the inherited
+    // mask before exec so terminal-generated SIGINT and SIGQUIT reach the job.
+    // SAFETY: `mask` is initialized by `sigemptyset`; these calls run only in
+    // the child before exec. `ctty` is a valid fd captured by move.
     unsafe {
       cmd.pre_exec(move || {
+        let mut mask = std::mem::zeroed();
+        if libc::sigemptyset(&mut mask) != 0 {
+          return Err(io::Error::last_os_error());
+        }
+        if libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut())
+          != 0
+        {
+          return Err(io::Error::last_os_error());
+        }
         rustix::process::setsid()?;
         rustix::process::ioctl_tiocsctty(&ctty)?;
         Ok(())
@@ -335,6 +345,10 @@ fn login_argv0(shell: &OsStr) -> OsString {
 }
 
 #[cfg(test)]
+#[expect(
+  unsafe_code,
+  reason = "the regression test temporarily changes its thread signal mask"
+)]
 mod tests {
   use super::*;
 
@@ -343,6 +357,56 @@ mod tests {
     assert_eq!(login_argv0(OsStr::new("/usr/bin/bash")), "-bash");
     assert_eq!(login_argv0(OsStr::new("zsh")), "-zsh");
     assert_eq!(login_argv0(OsStr::new("")), "-sh");
+  }
+
+  #[test]
+  fn child_clears_inherited_signal_mask() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    // Block SIGINT in this thread to model calloop::signals::Signals.
+    // SAFETY: `previous` is initialized by the first `sigprocmask` call.
+    let (mut blocked, mut previous) = unsafe {
+      (
+        std::mem::zeroed::<libc::sigset_t>(),
+        std::mem::zeroed::<libc::sigset_t>(),
+      )
+    };
+    // SAFETY: `blocked` is valid storage for these libc calls.
+    unsafe {
+      assert_eq!(libc::sigemptyset(&mut blocked), 0);
+      assert_eq!(libc::sigaddset(&mut blocked, libc::SIGINT), 0);
+      assert_eq!(
+        libc::sigprocmask(libc::SIG_BLOCK, &blocked, &mut previous),
+        0
+      );
+    }
+
+    let command = [
+      String::from("/bin/sh"),
+      String::from("-c"),
+      String::from("kill -INT $$"),
+    ];
+    let spawned = Pty::spawn(SpawnOptions {
+      cols:              80,
+      rows:              24,
+      cell:              (8, 16),
+      term:              "xterm-256color",
+      cwd:               None,
+      env:               &[],
+      command:           &command,
+      window_id:         1,
+      shell_integration: false,
+    });
+
+    // SAFETY: restore the mask captured before the test changed it.
+    let restored = unsafe {
+      libc::sigprocmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut())
+    };
+    assert_eq!(restored, 0);
+
+    let mut pty = spawned.expect("spawn PTY child");
+    let status = pty.wait().expect("wait for PTY child");
+    assert_eq!(status.signal(), Some(libc::SIGINT));
   }
 
   #[test]
