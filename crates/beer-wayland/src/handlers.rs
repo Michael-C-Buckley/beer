@@ -99,6 +99,13 @@ const fn button(code: u32) -> PointerButton {
   }
 }
 
+fn send_key(state: &mut WaylandState, keyboard: &WlKeyboard, event: &KeyEvent) {
+  if let Some(id) = state.plat.focused_id() {
+    let mods = state.plat.modifiers_for(keyboard);
+    state.app.on_key(&mut state.plat, id, event, mods);
+  }
+}
+
 impl CompositorHandler for WaylandState {
   fn scale_factor_changed(
     &mut self,
@@ -252,12 +259,7 @@ impl SeatHandler for WaylandState {
         &seat,
         None,
         loop_handle,
-        Box::new(|state: &mut Self, kbd, event| {
-          if let Some(id) = state.plat.focused_id() {
-            let mods = state.plat.modifiers_for(kbd);
-            state.app.on_key(&mut state.plat, id, &event, mods);
-          }
-        }),
+        Box::new(|state: &mut Self, kbd, event| send_key(state, kbd, &event)),
       );
       match keyboard {
         Ok(keyboard) => self.plat.seats[i].keyboard = Some(keyboard),
@@ -393,21 +395,22 @@ impl KeyboardHandler for WaylandState {
   ) {
     self.plat.activate_keyboard(keyboard);
     self.plat.serial = serial;
-    if let Some(id) = self.plat.focused_id() {
-      let mods = self.plat.modifiers_for(keyboard);
-      self.app.on_key(&mut self.plat, id, &event, mods);
-    }
+    self.plat.record_press(keyboard, &event);
+    send_key(self, keyboard, &event);
   }
 
   fn repeat_key(
     &mut self,
     _: &Connection,
     _: &QueueHandle<Self>,
-    _: &WlKeyboard,
+    keyboard: &WlKeyboard,
     _: u32,
-    _: KeyEvent,
+    mut event: KeyEvent,
   ) {
-    // Repeats are delivered through the get_keyboard_with_repeat callback.
+    // wl_keyboard v10 compositors repeat server-side and send `repeated` key
+    // states here, bypassing the get_keyboard_with_repeat timer.
+    event.utf8 = self.plat.repeat_text(keyboard, event.raw_code);
+    send_key(self, keyboard, &event);
   }
 
   fn release_key(

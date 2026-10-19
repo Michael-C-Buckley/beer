@@ -30,7 +30,11 @@ use smithay_client_toolkit::{
   },
   reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
   registry::RegistryState,
-  seat::{SeatState, keyboard::Modifiers, pointer::cursor_shape::CursorShapeManager},
+  seat::{
+    SeatState,
+    keyboard::{KeyEvent, Modifiers},
+    pointer::cursor_shape::CursorShapeManager,
+  },
   shell::xdg::{XdgShell, window::Window as XdgWindow},
   shm::{
     Shm,
@@ -86,6 +90,9 @@ pub struct SeatData {
   /// Modifier state of this seat's keyboard, kept per-seat so two keyboards do
   /// not clobber one another's shift/ctrl/alt state.
   pub modifiers:           Modifiers,
+  /// SCTK only fills `utf8` for presses, so compositor-side repeats borrow it
+  /// from the press they repeat.
+  pub last_press:          Option<KeyEvent>,
   pub pointer:             Option<WlPointer>,
   pub cursor_shape_device: Option<WpCursorShapeDeviceV1>,
   pub data_device:         Option<DataDevice>,
@@ -227,6 +234,7 @@ impl Platform {
       seat:                seat.clone(),
       keyboard:            None,
       modifiers:           Modifiers::default(),
+      last_press:          None,
       pointer:             None,
       cursor_shape_device: None,
       data_device:         None,
@@ -257,13 +265,17 @@ impl Platform {
 
   /// Mark the seat owning `keyboard` as active for clipboard ownership.
   pub fn activate_keyboard(&mut self, keyboard: &WlKeyboard) {
-    if let Some(i) = self
+    if let Some(i) = self.keyboard_seat(keyboard) {
+      self.active_seat = i;
+    }
+  }
+
+  /// Index of the seat owning `keyboard`.
+  fn keyboard_seat(&self, keyboard: &WlKeyboard) -> Option<usize> {
+    self
       .seats
       .iter()
       .position(|s| s.keyboard.as_ref() == Some(keyboard))
-    {
-      self.active_seat = i;
-    }
   }
 
   /// Modifier state of the active seat.
@@ -278,10 +290,8 @@ impl Platform {
   /// Modifier state of the seat owning `keyboard`.
   pub fn modifiers_for(&self, keyboard: &WlKeyboard) -> Modifiers {
     self
-      .seats
-      .iter()
-      .find(|s| s.keyboard.as_ref() == Some(keyboard))
-      .map(|s| s.modifiers)
+      .keyboard_seat(keyboard)
+      .map(|i| self.seats[i].modifiers)
       .unwrap_or_default()
   }
 
@@ -291,13 +301,29 @@ impl Platform {
     keyboard: &WlKeyboard,
     modifiers: Modifiers,
   ) {
-    if let Some(s) = self
-      .seats
-      .iter_mut()
-      .find(|s| s.keyboard.as_ref() == Some(keyboard))
-    {
-      s.modifiers = modifiers;
+    if let Some(i) = self.keyboard_seat(keyboard) {
+      self.seats[i].modifiers = modifiers;
     }
+  }
+
+  /// Record the latest key press on the seat owning `keyboard`.
+  pub fn record_press(&mut self, keyboard: &WlKeyboard, event: &KeyEvent) {
+    if let Some(i) = self.keyboard_seat(keyboard) {
+      self.seats[i].last_press = Some(event.clone());
+    }
+  }
+
+  /// Text of the press that a repeat of `raw_code` on `keyboard` repeats.
+  pub fn repeat_text(
+    &self,
+    keyboard: &WlKeyboard,
+    raw_code: u32,
+  ) -> Option<String> {
+    self
+      .keyboard_seat(keyboard)
+      .and_then(|i| self.seats[i].last_press.as_ref())
+      .filter(|p| p.raw_code == raw_code)
+      .and_then(|p| p.utf8.clone())
   }
 
   /// Mark the seat owning `pointer` as active for clipboard ownership.
