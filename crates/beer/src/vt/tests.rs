@@ -386,6 +386,26 @@ fn osc133_marks_capture_last_command_output() {
 }
 
 #[test]
+fn osc133_exit_status_survives_the_next_prompt() {
+  let mut t = Term::new(12, 6);
+  feed(&mut t, b"\x1b]133;D;0\x07\x1b]133;A\x07");
+  assert_eq!(t.command_state(), CommandState::Prompt);
+  feed(&mut t, b"\x1b]133;C\x07\x1b]133;D;1\x07\x1b]133;A\x07");
+  assert_eq!(t.command_state(), CommandState::Exited(1));
+  feed(&mut t, b"\x1b]133;C\x07");
+  assert_eq!(t.command_state(), CommandState::Running);
+}
+
+#[test]
+fn osc133_exit_status_beyond_a_byte_is_kept() {
+  let mut t = Term::new(12, 6);
+  feed(&mut t, b"\x1b]133;C\x07\x1b]133;D;256\x07");
+  assert_eq!(t.command_state(), CommandState::Exited(256));
+  feed(&mut t, b"\x1b]133;C\x07\x1b]133;D;-1\x07");
+  assert_eq!(t.command_state(), CommandState::Exited(-1));
+}
+
+#[test]
 fn osc_notifications_collected() {
   let mut t = Term::new(20, 2);
   // Neovim uses OSC 9;4 for its native progress indicator. This is not an

@@ -78,6 +78,20 @@ pub enum Progress {
   Indeterminate,
 }
 
+/// Where the shell is in its prompt/command cycle, from the OSC 133 marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CommandState {
+  /// No marks seen, so the shell is not integrated.
+  #[default]
+  Unknown,
+  Prompt,
+  Running,
+  /// The last command's status, from `OSC 133 ; D ; <code>`.
+  Exited(i32),
+  /// The last command finished without reporting a status.
+  Done,
+}
+
 /// The terminal model: a grid plus the escape-sequence state around it.
 #[derive(Debug)]
 pub struct Term {
@@ -114,6 +128,7 @@ pub struct Term {
   pending_notifications: HashMap<String, PendingNotification>,
   /// Progress reported through OSC 9;4, shown by the front-end in the title.
   progress:              Option<Progress>,
+  command:               CommandState,
   /// Kitty graphics protocol state (images, placements, transmissions).
   graphics:              Graphics,
   /// APC capture state, since `vte` does not surface APC sequences.
@@ -173,6 +188,7 @@ impl Term {
       notifications:         Vec::new(),
       pending_notifications: HashMap::new(),
       progress:              None,
+      command:               CommandState::default(),
       graphics:              Graphics::new(),
       apc:                   ApcScan::default(),
       apc_buf:               Vec::new(),
@@ -409,6 +425,11 @@ impl Term {
   /// The progress state last reported by the application, if any.
   pub const fn progress(&self) -> Option<Progress> {
     self.progress
+  }
+
+  #[cfg_attr(not(test), expect(dead_code, reason = "read by the tab bar"))]
+  pub const fn command_state(&self) -> CommandState {
+    self.command
   }
 
   /// Take and clear the pending bell flag.
