@@ -378,11 +378,15 @@ impl Renderer {
         // Glyphs the run shaper placed for this cell (including ligatures that
         // spill into the covered cells to the right).
         let sub = self.sub_mode(opaque_bg);
+        // A ligature keeps its natural width across the cells it covers.
+        let lone = sc.glyphs.len() == 1 && !plan.covered.contains(&(x + 1));
+        let fit = lone.then_some(1);
+        let room = fit.map_or(1, |_| room_at(x));
         for &(gid, gx, gy) in &sc.glyphs {
           if let Ok(glyph) =
             self
               .fonts
-              .glyph_indexed(sc.face_idx, gid, sc.style, None, 1)
+              .glyph_indexed(sc.face_idx, gid, sc.style, fit, room)
           {
             blit_glyph(
               &mut canvas,

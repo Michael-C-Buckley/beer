@@ -57,6 +57,17 @@ pub(super) enum Embolden {
   OutlineSmear,
 }
 
+/// The cells a glyph is fitted into.
+#[derive(Clone, Copy)]
+pub(super) struct Span {
+  /// Width of the cells in pixels.
+  pub width:   u32,
+  pub cells:   u32,
+  /// For a configured face, the advance in pixels per cell that its ordinary
+  /// glyphs reach. Only glyphs wider than that are refitted.
+  pub natural: Option<u32>,
+}
+
 /// Pack a four-character axis tag into the big-endian `u32` OpenType uses.
 pub(super) fn pack_tag(tag: &str) -> Option<u32> {
   let b = tag.as_bytes();
@@ -361,7 +372,7 @@ pub(super) fn rasterize(
   synth_italic: bool,
   lcd: bool,
   hinting: Hinting,
-  span: Option<u32>,
+  span: Option<Span>,
 ) -> Result<Glyph, FontError> {
   let code = usize::try_from(u32::from(c)).unwrap_or(usize::MAX);
   let flags = load_flags(lcd, hinting);
@@ -378,7 +389,7 @@ pub(super) fn rasterize_index(
   synth_italic: bool,
   lcd: bool,
   hinting: Hinting,
-  span: Option<u32>,
+  span: Option<Span>,
 ) -> Result<Glyph, FontError> {
   let flags = load_flags(lcd, hinting);
   rasterize_fit(face, bold, synth_italic, flags, span, |face, flags| {
@@ -386,54 +397,56 @@ pub(super) fn rasterize_index(
   })
 }
 
-/// Rasterize, narrowing the outline when its advance overflows `span` pixels.
-/// A fallback face's glyph can be wider than the cells it occupies (a
-/// proportional em dash is a full em). An embedded bitmap strike ignores the
-/// transform, so take the outline instead unless the glyph has none.
+/// Rasterize, narrowing the outline when its advance overflows `span`. A
+/// fallback face's glyph can be wider than the cells it occupies (a
+/// proportional em dash is a full em). The glyph is rendered as loaded first,
+/// so one that fits costs a single load. An embedded bitmap strike ignores the
+/// transform, so a narrowed glyph takes the outline instead, or keeps the
+/// bitmap when it has none.
 fn rasterize_fit(
   face: &Face,
   bold: Embolden,
   synth_italic: bool,
-  mut flags: LoadFlag,
-  span: Option<u32>,
+  flags: LoadFlag,
+  span: Option<Span>,
   load: impl Fn(&Face, LoadFlag) -> Result<(), freetype::Error>,
 ) -> Result<Glyph, FontError> {
-  let mut matrix = synth_italic.then(shear_matrix);
-  let mut narrow = false;
-  if let Some(span) = span
-    && face.is_scalable()
-  {
-    load(face, flags - LoadFlag::RENDER)?;
-    let advance = face.glyph().advance().x;
-    let fit = (i64::from(span) << 6)
-      - match bold {
-        Embolden::None => 0,
-        Embolden::Smear => 64,
-        Embolden::Outline => embolden_strength(face),
-        Embolden::OutlineSmear => embolden_strength(face) + 64,
-      };
-    if advance > fit {
-      narrow = true;
-      flags |= LoadFlag::NO_BITMAP;
-      let base = matrix.unwrap_or_else(identity_matrix);
-      matrix = Some(Matrix {
-        xx: base.xx * fit / advance,
-        xy: base.xy * fit / advance,
-        ..base
-      });
+  let matrix = synth_italic.then(shear_matrix);
+  let glyph = rasterize_with(face, bold, matrix, flags, &load)?;
+  let Some(span) = span.filter(|_| face.is_scalable()) else {
+    return Ok(glyph);
+  };
+  let advance = face.glyph().advance().x;
+  let fit = (i64::from(span.width) << 6)
+    - match bold {
+      Embolden::None => 0,
+      Embolden::Smear => 64,
+      Embolden::Outline => embolden_strength(face),
+      Embolden::OutlineSmear => embolden_strength(face) + 64,
+    };
+  let limit = span.natural.map_or(fit, |n| i64::from(n * span.cells) << 6);
+  let crop = |glyph| {
+    match span.natural {
+      None => crop_ink(glyph, span.width),
+      Some(_) => glyph,
     }
+  };
+  if advance <= limit {
+    return Ok(crop(glyph));
   }
-  let mut glyph = rasterize_with(face, bold, matrix, flags, &load)?;
-  if glyph.width == 0 && flags.contains(LoadFlag::NO_BITMAP) {
-    let shear = synth_italic.then(shear_matrix);
-    let flags = flags - LoadFlag::NO_BITMAP;
-    glyph = rasterize_with(face, bold, shear, flags, load)?;
-  }
-  let glyph = Glyph { narrow, ..glyph };
-  Ok(match span {
-    Some(width) if face.is_scalable() => crop_ink(glyph, width),
-    _ => glyph,
-  })
+  let base = matrix.unwrap_or_else(identity_matrix);
+  let narrowed = Matrix {
+    xx: base.xx * fit / advance,
+    xy: base.xy * fit / advance,
+    ..base
+  };
+  let flags = flags | LoadFlag::NO_BITMAP;
+  let refit = rasterize_with(face, bold, Some(narrowed), flags, load)?;
+  let glyph = if refit.width == 0 { glyph } else { refit };
+  Ok(crop(Glyph {
+    narrow: true,
+    ..glyph
+  }))
 }
 
 /// Crop a fallback glyph's ink at `width` pixels from the pen, marking it

@@ -223,3 +223,22 @@ fn fallback_ink_past_its_cells_is_cropped() {
     _ => panic!("mask stays a mask"),
   }
 }
+
+#[test]
+fn styled_faces_keep_their_own_natural_width() {
+  let mut f = fonts();
+  let bold = Style {
+    bold:   true,
+    italic: false,
+  };
+  let idx = f.styled_face(bold).expect("bold resolves");
+  let own = cell_metrics(&f.faces[idx].face, "monospace", false, f.hinting)
+    .expect("bold has metrics");
+  assert_eq!(f.natural_width[1], own.width.max(f.metrics.width));
+  f.natural_width[1] += 5;
+  let natural = |f: &Fonts, idx| f.span(idx, 1).and_then(|s| s.natural);
+  assert_eq!(natural(&f, 0), Some(f.natural_width[0]));
+  if idx != 0 {
+    assert_eq!(natural(&f, idx), Some(f.natural_width[1]));
+  }
+}

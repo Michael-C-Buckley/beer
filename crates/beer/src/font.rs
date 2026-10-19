@@ -3,8 +3,8 @@
 //! fontconfig resolves family names and performs per-codepoint fallback;
 //! `FreeType` rasterizes each glyph to an 8-bit coverage mask or, for colour
 //! fonts, a pre-multiplied BGRA bitmap. Layout is fixed-cell, so a glyph's own
-//! advance only matters when a fallback glyph is too wide for its cells and is
-//! narrowed to fit the [`CellMetrics`] taken from the primary face. C interop
+//! advance only matters when a glyph is too wide for its cells and is narrowed
+//! to fit the [`CellMetrics`] taken from the primary face. C interop
 //! goes through the `freetype`/`fontconfig` safe wrappers, except a few spots
 //! that reach the raw APIs: reading a face's fixed-strike array
 //! (`nearest_strike`), setting variable-font axes (`apply_variations`),
@@ -23,6 +23,7 @@ mod raster;
 
 use raster::{
   Embolden,
+  Span,
   adjust_metrics,
   cell_metrics,
   face_has_glyph,
@@ -249,6 +250,9 @@ pub struct Fonts {
   /// When a glyph too wide for its cell may spread into the next one.
   overflow:          GlyphOverflow,
   metrics:           CellMetrics,
+  /// Advance in pixels that each configured face's ordinary glyphs reach, the
+  /// wider of its own and the cell's, by [`Style::index`].
+  natural_width:     [u32; 4],
   /// Per-style family override; slot 0 (regular) is unused. `None` resolves
   /// the primary family's style variant instead.
   style_family:      [Option<String>; 4],
@@ -325,13 +329,14 @@ impl Fonts {
       size_px,
       &variations,
     )?;
+    let natural = cell_metrics(
+      &regular.face,
+      options.family,
+      subpixel != Subpixel::None,
+      hinting,
+    )?;
     let metrics = adjust_metrics(
-      cell_metrics(
-        &regular.face,
-        options.family,
-        subpixel != Subpixel::None,
-        hinting,
-      )?,
+      natural,
       options.adjust_width,
       options.adjust_height,
       options.adjust_baseline,
@@ -355,6 +360,7 @@ impl Fonts {
       thicken: options.thicken,
       overflow: options.overflow,
       metrics,
+      natural_width: [natural.width.max(metrics.width); 4],
       style_family,
       variations,
       features: parse_features(options.features),
@@ -464,7 +470,7 @@ impl Fonts {
     cells: Option<u32>,
   ) -> Result<&Glyph, FontError> {
     let span = cells.and_then(|n| self.span(face_idx, n));
-    let key = (gid, face_idx, style.index(), span);
+    let key = (gid, face_idx, style.index(), span.map(|s| s.width));
     if self.gcache.get(&key).is_none() {
       let lcd = self.subpixel != Subpixel::None;
       let face = &self.faces[face_idx].face;
@@ -496,10 +502,24 @@ impl Fonts {
     }
   }
 
-  /// Width a glyph from `face_idx` must fit, in pixels. The configured faces
-  /// define the grid and are never narrowed.
-  fn span(&self, face_idx: usize, cells: u32) -> Option<u32> {
-    (!self.styled.contains(&Some(face_idx))).then(|| self.metrics.width * cells)
+  /// The cells a glyph from `face_idx` is fitted into. The configured faces
+  /// define the grid, so only their glyphs wider than an ordinary one are
+  /// refitted, and none under [`GlyphOverflow::Never`].
+  fn span(&self, face_idx: usize, cells: u32) -> Option<Span> {
+    let slot = self.styled.iter().position(|&s| s == Some(face_idx));
+    let natural = if let Some(slot) = slot {
+      if self.overflow == GlyphOverflow::Never {
+        return None;
+      }
+      Some(self.natural_width[slot])
+    } else {
+      None
+    };
+    Some(Span {
+      width: self.metrics.width * cells,
+      cells,
+      natural,
+    })
   }
 
   /// Rasterize `c` in `style` at `scale` times the base size, uncached.
@@ -756,6 +776,10 @@ impl Fonts {
       &self.variations,
     ) {
       Ok(entry) => {
+        let lcd = self.subpixel != Subpixel::None;
+        if let Ok(m) = cell_metrics(&entry.face, family, lcd, self.hinting) {
+          self.natural_width[style.index()] = m.width.max(self.metrics.width);
+        }
         self.faces.push(entry);
         self.faces.len() - 1
       },
