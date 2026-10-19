@@ -10,10 +10,12 @@ use super::{
     is_geometric,
     sextant_pattern,
   },
+  overflow_room,
 };
 use crate::{
-  config::{AlphaBlending, TabLayout, TabPosition, TabStyle},
+  config::{AlphaBlending, GlyphOverflow, TabLayout, TabPosition, TabStyle},
   font::{CellMetrics, Glyph, GlyphData},
+  grid::Cell,
   theme::Rgb,
 };
 
@@ -61,6 +63,7 @@ fn glyph_ink_stays_inside_repainted_row() {
       width: 1,
       height: 5,
       data,
+      narrow: false,
     };
     let mut pixels = vec![0u8; 7 * 4];
     let mut canvas = Canvas {
@@ -328,6 +331,23 @@ fn single_cross_and_corner_geometry() {
   let corner = render_glyph('\u{250C}', 16); // ┌
   assert!(corner(8, 8), "corner centre should be inked");
   assert!(!corner(0, 0), "corner should not ink the opposite quadrant");
+}
+
+#[test]
+fn glyphs_overflow_only_into_a_free_neighbour() {
+  use GlyphOverflow::{Always, Never, WhenFollowedBySpace};
+  let blank = Cell::default();
+  let text = Cell {
+    c: 'x',
+    ..Cell::default()
+  };
+  assert_eq!(overflow_room(WhenFollowedBySpace, Some(&blank), true), 2);
+  assert_eq!(overflow_room(WhenFollowedBySpace, Some(&blank), false), 1);
+  assert_eq!(overflow_room(WhenFollowedBySpace, Some(&text), true), 1);
+  assert_eq!(overflow_room(WhenFollowedBySpace, None, true), 1);
+  assert_eq!(overflow_room(Always, Some(&text), false), 2);
+  assert_eq!(overflow_room(Always, None, true), 1);
+  assert_eq!(overflow_room(Never, Some(&blank), true), 1);
 }
 
 fn layout(pos: TabPosition, lay: TabLayout, tabs: usize) -> BarLayout {

@@ -399,6 +399,7 @@ fn rasterize_fit(
   load: impl Fn(&Face, LoadFlag) -> Result<(), freetype::Error>,
 ) -> Result<Glyph, FontError> {
   let mut matrix = synth_italic.then(shear_matrix);
+  let mut narrow = false;
   if let Some(span) = span
     && face.is_scalable()
   {
@@ -412,6 +413,7 @@ fn rasterize_fit(
         Embolden::OutlineSmear => embolden_strength(face) + 64,
       };
     if advance > fit {
+      narrow = true;
       flags |= LoadFlag::NO_BITMAP;
       let base = matrix.unwrap_or_else(identity_matrix);
       matrix = Some(Matrix {
@@ -421,13 +423,46 @@ fn rasterize_fit(
       });
     }
   }
-  let glyph = rasterize_with(face, bold, matrix, flags, &load)?;
+  let mut glyph = rasterize_with(face, bold, matrix, flags, &load)?;
   if glyph.width == 0 && flags.contains(LoadFlag::NO_BITMAP) {
     let shear = synth_italic.then(shear_matrix);
     let flags = flags - LoadFlag::NO_BITMAP;
-    return rasterize_with(face, bold, shear, flags, load);
+    glyph = rasterize_with(face, bold, shear, flags, load)?;
   }
-  Ok(glyph)
+  let glyph = Glyph { narrow, ..glyph };
+  Ok(match span {
+    Some(width) if face.is_scalable() => crop_ink(glyph, width),
+    _ => glyph,
+  })
+}
+
+/// Crop a fallback glyph's ink at `width` pixels from the pen, marking it
+/// narrow so that a free neighbour can take the uncropped ink instead.
+pub(super) fn crop_ink(glyph: Glyph, width: u32) -> Glyph {
+  let w = usize::try_from(glyph.width).unwrap_or(usize::MAX);
+  let keep = usize::try_from(i64::from(width) - i64::from(glyph.left))
+    .unwrap_or(0)
+    .min(w);
+  if keep == w {
+    return glyph;
+  }
+  let crop = |px: &[u8], n: usize| -> Vec<u8> {
+    px.chunks(w * n)
+      .flat_map(|row| &row[..keep * n])
+      .copied()
+      .collect()
+  };
+  let data = match &glyph.data {
+    GlyphData::Mask(px) => GlyphData::Mask(crop(px, 1)),
+    GlyphData::Lcd(px) => GlyphData::Lcd(crop(px, 3)),
+    GlyphData::Color(_) => return glyph,
+  };
+  Glyph {
+    width: u32::try_from(keep).unwrap_or(u32::MAX),
+    data,
+    narrow: true,
+    ..glyph
+  }
 }
 
 /// Load flags for a normal render: `TARGET_LCD` requests horizontal subpixel
@@ -507,6 +542,7 @@ pub(super) fn rasterize_scaled(
     width: u32::try_from(width).unwrap_or(u32::MAX),
     height: u32::try_from(height).unwrap_or(u32::MAX),
     data,
+    narrow: false,
   })
 }
 
@@ -593,6 +629,7 @@ pub(super) fn rasterize_with(
     width: u32::try_from(width).unwrap_or(u32::MAX),
     height: u32::try_from(height).unwrap_or(u32::MAX),
     data,
+    narrow: false,
   })
 }
 

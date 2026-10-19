@@ -1,5 +1,5 @@
 use super::{
-  raster::{embolden, pack_tag},
+  raster::{crop_ink, embolden, pack_tag},
   *,
 };
 
@@ -86,7 +86,7 @@ fn variations_build_is_tolerant() {
   let mut opts = FontOptions::new("monospace", 16, Subpixel::None);
   opts.variations = &vars;
   let mut f = Fonts::new(&opts).expect("builds even when the face is static");
-  f.glyph('a', Style::default()).expect("still renders");
+  f.glyph('a', Style::default(), 1).expect("still renders");
 }
 
 #[test]
@@ -95,7 +95,9 @@ fn hinting_and_thicken_still_render() {
   opts.hinting = Some(Hinting::Slight);
   opts.thicken = true;
   let mut f = Fonts::new(&opts).expect("font builds with hinting and thicken");
-  let glyph = f.glyph('M', Style::default()).expect("thickened M renders");
+  let glyph = f
+    .glyph('M', Style::default(), 1)
+    .expect("thickened M renders");
   assert!(glyph.width > 0 && glyph.height > 0);
 }
 
@@ -109,7 +111,7 @@ fn cell_metrics_are_sane() {
 #[test]
 fn ascii_glyph_has_ink() {
   let mut f = fonts();
-  let glyph = f.glyph('M', Style::default()).expect("rasterize M");
+  let glyph = f.glyph('M', Style::default(), 1).expect("rasterize M");
   assert!(glyph.width > 0 && glyph.height > 0);
   match &glyph.data {
     GlyphData::Mask(px) | GlyphData::Lcd(px) => {
@@ -123,7 +125,7 @@ fn ascii_glyph_has_ink() {
 fn space_is_blank_but_ok() {
   let mut f = fonts();
   // Space resolves without error; it simply carries no ink.
-  f.glyph(' ', Style::default()).expect("rasterize space");
+  f.glyph(' ', Style::default(), 1).expect("rasterize space");
 }
 
 #[test]
@@ -151,6 +153,7 @@ fn shapes_a_simple_cluster() {
       shaped.glyphs[0].gid,
       Style::default(),
       Some(1),
+      1,
     )
     .expect("rasterize shaped glyph");
   match &g.data {
@@ -188,15 +191,35 @@ fn unresolved_style_and_fallback_families_are_tolerated() {
     bold:   true,
     italic: false,
   };
-  let glyph = f.glyph('a', bold).expect("bold 'a' still renders");
+  let glyph = f.glyph('a', bold, 1).expect("bold 'a' still renders");
   assert!(glyph.width > 0 && glyph.height > 0);
 }
 
 #[test]
 fn glyphs_are_cached() {
   let mut f = fonts();
-  f.glyph('a', Style::default()).unwrap();
+  f.glyph('a', Style::default(), 1).unwrap();
   let before = f.cache.len();
-  f.glyph('a', Style::default()).unwrap();
+  f.glyph('a', Style::default(), 1).unwrap();
   assert_eq!(f.cache.len(), before, "second lookup must hit the cache");
+}
+
+#[test]
+fn fallback_ink_past_its_cells_is_cropped() {
+  let glyph = Glyph {
+    left:   1,
+    top:    0,
+    width:  3,
+    height: 2,
+    data:   GlyphData::Mask(vec![1, 2, 3, 4, 5, 6]),
+    narrow: false,
+  };
+  let kept = crop_ink(glyph.clone(), 4);
+  assert!(!kept.narrow && kept.width == 3);
+  let cropped = crop_ink(glyph, 3);
+  assert!(cropped.narrow && cropped.width == 2);
+  match cropped.data {
+    GlyphData::Mask(px) => assert_eq!(px, [1, 2, 4, 5]),
+    _ => panic!("mask stays a mask"),
+  }
 }

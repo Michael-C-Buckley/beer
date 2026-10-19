@@ -334,6 +334,21 @@ pub enum Hinting {
   Normal,
 }
 
+/// Whether a glyph too wide for its cell may spread into the next cell instead
+/// of being narrowed to fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GlyphOverflow {
+  /// Narrow fallback glyphs to their own cell and leave the configured fonts
+  /// to overflow freely.
+  Never,
+  /// Spread into the next cell whatever it holds.
+  Always,
+  /// Spread only into a blank next cell with the same background.
+  #[default]
+  WhenFollowedBySpace,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Decorations {
@@ -386,6 +401,8 @@ pub struct Main {
   pub adjust_baseline:    i32,
   /// Thicken every glyph by one coverage pixel, a light synthetic weight.
   pub thicken:            bool,
+  /// When a glyph too wide for its cell may spread into the next one.
+  pub glyph_overflow:     GlyphOverflow,
   /// Subpixel (LCD) antialiasing order; `None` keeps grayscale coverage.
   pub subpixel:           Subpixel,
   /// `TERM` value exported to the child shell.
@@ -436,6 +453,7 @@ impl Default for Main {
       adjust_cell_height: 0,
       adjust_baseline:    0,
       thicken:            false,
+      glyph_overflow:     GlyphOverflow::default(),
       subpixel:           Subpixel::None,
       term:               "xterm-256color".to_string(),
       app_id:             "dev.notashelf.beer".to_string(),

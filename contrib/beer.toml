@@ -22,6 +22,7 @@
 # adjust-cell-height = 0                      # pixels added to the cell height
 # adjust-baseline    = 0                      # pixels the baseline shifts down within the cell
 # thicken            = false                  # thicken every glyph by one coverage pixel
+# glyph-overflow     = "when-followed-by-space" # oversize glyphs spill right: never, always, or when-followed-by-space
 # idle-inhibit       = false                  # hold off screen blanking while focused
 # confirm-close      = false                  # confirm before closing with a running job
 # app-id             = "dev.notashelf.beer"   # Wayland app_id for the toplevel

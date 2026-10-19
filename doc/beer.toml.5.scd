@@ -66,6 +66,14 @@ channel).
 	Thicken every glyph by one coverage pixel, a light synthetic weight applied
 	on top of any real or synthetic bold. Default _false_.
 
+*glyph-overflow* = _never_ | _always_ | _when-followed-by-space_
+	What happens to a fallback glyph too wide for its cell, such as an icon
+	or symbol from a proportional font. _never_ narrows fallback glyphs to
+	the cell and leaves the configured fonts to overflow freely.
+	_always_ lets it spread into the next cell whatever that holds.
+	_when-followed-by-space_ (the default) spreads it only into a blank next
+	cell with the same background and narrows it otherwise.
+
 *subpixel* = _none_ | _rgb_ | _bgr_
 	Subpixel (LCD) antialiasing order. _none_ (the default) renders grayscale
 	coverage. _rgb_ and _bgr_ enable horizontal LCD rendering; pick the one

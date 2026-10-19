@@ -457,6 +457,7 @@ fn font_options(main: &Main, px: u32, scale120: u32) -> FontOptions<'_> {
   options.adjust_height = phys_adj(main.adjust_cell_height, scale120);
   options.adjust_baseline = phys_adj(main.adjust_baseline, scale120);
   options.thicken = main.thicken;
+  options.overflow = main.glyph_overflow;
   options
 }
 

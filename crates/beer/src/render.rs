@@ -17,7 +17,7 @@ use beer_protocols::{
 };
 
 use crate::{
-  config::{AlphaBlending, Subpixel},
+  config::{AlphaBlending, GlyphOverflow, Subpixel},
   font::{CellMetrics, Fonts, Style},
   graphics::Graphics,
   grid::{Cell, CursorShape, Flags, Grid},
@@ -86,6 +86,31 @@ fn shapeable(cell: &Cell, blink_on: bool, rapid_on: bool) -> bool {
 const fn blink_hidden(cell: &Cell, blink_on: bool, rapid_on: bool) -> bool {
   (cell.flags.contains(Flags::BLINK) && !blink_on)
     || (cell.flags.contains(Flags::RAPID_BLINK) && !rapid_on)
+}
+
+/// Cells a glyph in a narrow cell may spread into when it is too wide for one,
+/// given the `next` cell to its right, if the row has one and the cursor does
+/// not cover it.
+fn overflow_room(
+  mode: GlyphOverflow,
+  next: Option<&Cell>,
+  same_bg: bool,
+) -> u32 {
+  let blank = |n: &Cell| {
+    n.c == ' '
+      && n.combining.is_none()
+      && n.sized.is_none()
+      && n.image.is_none()
+  };
+  match next {
+    Some(_) if mode == GlyphOverflow::Always => 2,
+    Some(n)
+      if mode == GlyphOverflow::WhenFollowedBySpace && same_bg && blank(n) =>
+    {
+      2
+    },
+    _ => 1,
+  }
 }
 
 #[derive(Debug)]
@@ -216,14 +241,17 @@ impl Renderer {
         .find(|(lo, hi, _)| x >= *lo && x <= *hi)
         .map(|(_, _, current)| *current)
     };
-    for (x, cell) in cells.iter().take(cols).enumerate() {
-      // Focused match > selection > other match > the cell's own bg.
-      let bg = match match_at(x) {
+    // Focused match > selection > other match > the cell's own bg.
+    let bg_at = |x: usize, cell: &Cell| {
+      match match_at(x) {
         Some(true) => theme.current_match_bg,
         _ if grid.is_selected(abs, x) => theme.selection_bg,
         Some(false) => theme.match_bg,
         None => cell_colors(cell, theme).1,
-      };
+      }
+    };
+    for (x, cell) in cells.iter().take(cols).enumerate() {
+      let bg = bg_at(x, cell);
       if bg != theme.bg {
         canvas.fill_rect(
           pad_x + x as i32 * m.width as i32,
@@ -253,6 +281,19 @@ impl Renderer {
       self.plan_shaping(cells, cols, blink_on, rapid_on)
     } else {
       ShapePlan::default()
+    };
+    let overflow = self.fonts.overflow();
+    let (cursor_x, cursor_y) = grid.cursor();
+    let cursor_x =
+      (grid.view_at_bottom() && grid.cursor_visible() && cursor_y == y)
+        .then_some(cursor_x);
+    let room_at = |x: usize| {
+      let next = cells
+        .get(x + 1)
+        .filter(|_| x + 1 < cols && cursor_x != Some(x + 1));
+      let same_bg =
+        next.is_some_and(|n| bg_at(x + 1, n) == bg_at(x, &cells[x]));
+      overflow_room(overflow, next, same_bg)
     };
 
     for (x, cell) in cells.iter().take(cols).enumerate() {
@@ -302,12 +343,15 @@ impl Renderer {
             .is_some_and(|next| next.flags.contains(Flags::WIDE_CONT));
           if wide { 2 } else { 1 }
         });
+        let room = fit.map_or(1, |_| room_at(x));
         for placed in &shaped.glyphs {
-          if let Ok(glyph) =
-            self
-              .fonts
-              .glyph_indexed(shaped.face_idx, placed.gid, style, fit)
-          {
+          if let Ok(glyph) = self.fonts.glyph_indexed(
+            shaped.face_idx,
+            placed.gid,
+            style,
+            fit,
+            room,
+          ) {
             blit_glyph(
               &mut canvas,
               glyph,
@@ -336,7 +380,9 @@ impl Renderer {
         let sub = self.sub_mode(opaque_bg);
         for &(gid, gx, gy) in &sc.glyphs {
           if let Ok(glyph) =
-            self.fonts.glyph_indexed(sc.face_idx, gid, sc.style, None)
+            self
+              .fonts
+              .glyph_indexed(sc.face_idx, gid, sc.style, None, 1)
           {
             blit_glyph(
               &mut canvas,
@@ -354,10 +400,11 @@ impl Renderer {
         // Absorbed by a ligature that a cell to the left already drew.
       } else {
         if cell.c != ' ' {
-          self.draw_glyph(
+          self.draw_glyph_within(
             &mut canvas,
             cell.c,
             style,
+            room_at(x),
             origin_x,
             row_top,
             fg,
@@ -683,9 +730,28 @@ impl Renderer {
     fg: Rgb,
     opaque: bool,
   ) {
+    self.draw_glyph_within(canvas, c, style, 1, origin_x, cell_top, fg, opaque);
+  }
+
+  /// [`Self::draw_glyph`] for a glyph that may widen to `room` cells.
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "renderer hot path keeps pixel parameters explicit"
+  )]
+  fn draw_glyph_within(
+    &mut self,
+    canvas: &mut Canvas,
+    c: char,
+    style: Style,
+    room: u32,
+    origin_x: i32,
+    cell_top: i32,
+    fg: Rgb,
+    opaque: bool,
+  ) {
     let m = self.fonts.metrics();
     let sub = self.sub_mode(opaque);
-    let glyph = match self.fonts.glyph(c, style) {
+    let glyph = match self.fonts.glyph(c, style, room) {
       Ok(glyph) => glyph,
       Err(err) => {
         tracing::debug!("glyph {c:?}: {err}");

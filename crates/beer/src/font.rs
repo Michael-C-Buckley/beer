@@ -38,7 +38,7 @@ use raster::{
   synth_flags,
 };
 
-use crate::config::{Hinting, Subpixel};
+use crate::config::{GlyphOverflow, Hinting, Subpixel};
 
 /// Upper bound on cached glyphs; the working set of a terminal is far smaller,
 /// but this caps memory under adversarial all-of-Unicode output.
@@ -92,6 +92,8 @@ pub struct FontOptions<'a> {
   pub adjust_baseline:    i32,
   /// Thicken every glyph by one coverage pixel, a light synthetic weight.
   pub thicken:            bool,
+  /// When a glyph too wide for its cell may spread into the next one.
+  pub overflow:           GlyphOverflow,
   pub subpixel:           Subpixel,
 }
 
@@ -114,6 +116,7 @@ impl<'a> FontOptions<'a> {
       adjust_height: 0,
       adjust_baseline: 0,
       thicken: false,
+      overflow: GlyphOverflow::WhenFollowedBySpace,
       subpixel,
     }
   }
@@ -164,6 +167,9 @@ pub struct Glyph {
   pub width:  u32,
   pub height: u32,
   pub data:   GlyphData,
+  /// Whether the glyph was too wide for its cells and was narrowed or cropped
+  /// to fit.
+  pub narrow: bool,
 }
 
 /// Glyph pixel data. A `Mask` is tinted with the cell's foreground colour; a
@@ -240,6 +246,8 @@ pub struct Fonts {
   hinting:           Hinting,
   /// Thicken every glyph by one coverage pixel.
   thicken:           bool,
+  /// When a glyph too wide for its cell may spread into the next one.
+  overflow:          GlyphOverflow,
   metrics:           CellMetrics,
   /// Per-style family override; slot 0 (regular) is unused. `None` resolves
   /// the primary family's style variant instead.
@@ -262,8 +270,8 @@ pub struct Fonts {
   styled:            [Option<usize>; 4],
   /// Fallback faces resolved by coverage, deduplicated by file path.
   fallbacks:         HashMap<PathBuf, usize>,
-  /// Glyphs keyed by `char` (the common, unshaped path).
-  cache:             LruCache<(char, usize), Glyph>,
+  /// Glyphs keyed by `(char, style, cells)` (the common, unshaped path).
+  cache:             LruCache<(char, usize, u32), Glyph>,
   /// Glyphs keyed by `(glyph index, face, style, span)` (the shaped path).
   gcache:            LruCache<(u32, usize, usize, Option<u32>), Glyph>,
   /// Shaped clusters keyed by `(cluster string, style)`.
@@ -345,6 +353,7 @@ impl Fonts {
       subpixel,
       hinting,
       thicken: options.thicken,
+      overflow: options.overflow,
       metrics,
       style_family,
       variations,
@@ -377,10 +386,36 @@ impl Fonts {
     self.subpixel
   }
 
+  /// When a glyph too wide for its cell may spread into the next one.
+  pub const fn overflow(&self) -> GlyphOverflow {
+    self.overflow
+  }
+
   /// Return the rasterized glyph for `c` in `style`, rasterizing and caching
-  /// it on first use.
-  pub fn glyph(&mut self, c: char, style: Style) -> Result<&Glyph, FontError> {
-    let key = (c, style.index());
+  /// it on first use. A glyph too wide for its own cells widens to `room`
+  /// cells rather than being narrowed into them.
+  pub fn glyph(
+    &mut self,
+    c: char,
+    style: Style,
+    room: u32,
+  ) -> Result<&Glyph, FontError> {
+    let cells = if c.width() == Some(2) { 2 } else { 1 };
+    let cells = if room > cells && self.char_glyph(c, style, cells)?.narrow {
+      room
+    } else {
+      cells
+    };
+    self.char_glyph(c, style, cells)
+  }
+
+  fn char_glyph(
+    &mut self,
+    c: char,
+    style: Style,
+    cells: u32,
+  ) -> Result<&Glyph, FontError> {
+    let key = (c, style.index(), cells);
     if self.cache.get(&key).is_none() {
       let lcd = self.subpixel != Subpixel::None;
       let idx = self.face_for(c, style)?;
@@ -389,7 +424,7 @@ impl Fonts {
       // variant (most monospace families ship both).
       let (synth_bold, synth_italic) = synth_flags(face, style);
       let bold = self.embolden(synth_bold);
-      let span = self.span(idx, if c.width() == Some(2) { 2 } else { 1 });
+      let span = self.span(idx, cells);
       let glyph =
         rasterize(face, c, bold, synth_italic, lcd, self.hinting, span)?;
       self.cache.put(key, glyph);
@@ -400,8 +435,28 @@ impl Fonts {
   /// Return the rasterized glyph for glyph index `gid` in `face_idx`,
   /// rasterizing and caching on first use. Used by the shaped path, where
   /// `HarfBuzz` has already chosen the face and glyph. `cells` is how many
-  /// cells the glyph must fit, or `None` to keep its natural width.
+  /// cells the glyph must fit, or `None` to keep its natural width, and a
+  /// glyph too wide for them widens to `room` cells instead.
   pub fn glyph_indexed(
+    &mut self,
+    face_idx: usize,
+    gid: u32,
+    style: Style,
+    cells: Option<u32>,
+    room: u32,
+  ) -> Result<&Glyph, FontError> {
+    let cells = match cells {
+      Some(n)
+        if room > n && self.indexed(face_idx, gid, style, cells)?.narrow =>
+      {
+        Some(room)
+      },
+      cells => cells,
+    };
+    self.indexed(face_idx, gid, style, cells)
+  }
+
+  fn indexed(
     &mut self,
     face_idx: usize,
     gid: u32,
