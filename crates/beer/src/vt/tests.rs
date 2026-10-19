@@ -455,3 +455,15 @@ fn graphics_without_id_gets_no_response() {
   feed(&mut t, b"\x1b_Gf=100;!!!!\x1b\\");
   assert!(t.take_response().is_empty());
 }
+
+#[test]
+fn unterminated_apc_is_cancelled_by_next_escape() {
+  // The shell's prompt follows `printf '\e_Gi=1,f=100'`; its first ESC must
+  // abort the string rather than be swallowed into the payload.
+  let mut t = Term::new(20, 2);
+  feed(&mut t, b"\x1b_Gi=1,f=100");
+  feed(&mut t, b"\x1b]0;title\x07$ ls");
+  assert!(t.take_response().is_empty());
+  assert_eq!(t.title(), Some("title"));
+  assert_eq!(t.grid().row_text(0), "$ ls");
+}

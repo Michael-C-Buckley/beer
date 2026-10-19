@@ -133,7 +133,7 @@ enum ApcScan {
   Esc,
   /// Collecting an APC payload.
   Apc,
-  /// Saw `ESC` inside an APC; `\` ends it (ST), else it stays in the payload.
+  /// Saw `ESC` inside an APC; `\` ends it (ST), else the APC is cancelled.
   ApcEsc,
 }
 
@@ -239,12 +239,12 @@ impl Term {
             self.apc = ApcScan::Normal;
             i += 1;
           } else {
-            // A stray ESC inside the payload: keep it and re-read this
-            // byte in APC state.
-            if self.apc_buf.len() < APC_MAX {
-              self.apc_buf.push(0x1B);
-            }
-            self.apc = ApcScan::Apc;
+            // ESC without `\` cancels the string, as in the DEC parser, so
+            // an unterminated APC cannot swallow the output that follows.
+            // The ESC then begins an ordinary sequence with this byte.
+            self.apc_buf.clear();
+            parser.advance(self, &[0x1B]);
+            self.apc = ApcScan::Normal;
           }
         },
       }
