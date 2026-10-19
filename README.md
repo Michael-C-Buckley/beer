@@ -2,6 +2,14 @@
 
 **A terminal worth pouring time into.**
 
+<!--markdownlint-disable MD033-->
+
+<div align="center">
+  <img src="./assets/banner.svg" alt="Banner" width="100%">
+</div>
+
+<!--markdownlint-enable MD033-->
+
 Beer is a small, fast, Wayland-native terminal emulator written in Rust, drawn
 entirely on the CPU with no GPU pipeline and no async runtime to get in your
 way.
