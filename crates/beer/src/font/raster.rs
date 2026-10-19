@@ -131,13 +131,13 @@ pub(super) fn parse_features(specs: &[String]) -> Vec<harfbuzz::Feature> {
 )]
 pub(super) fn apply_variations(
   library: &Library,
-  face: &Face,
+  face: &mut Face,
   variations: &[(u32, f32)],
 ) {
   if variations.is_empty() {
     return;
   }
-  let face_ptr = ptr::from_ref(face.raw()).cast_mut();
+  let face_ptr = ptr::from_mut(face.raw_mut());
   let mut mm: *mut ffi::FT_MM_Var = ptr::null_mut();
   // SAFETY: `face_ptr` is the live FT_Face backing `face`. On success
   // FT_Get_MM_Var stores a heap-allocated FT_MM_Var, released below; a
@@ -182,10 +182,10 @@ pub(super) fn resolve_face(
     .find(family, Some(style.fontconfig_style()))
     .map_err(|_| FontError::NoFamily(family.to_owned()))?;
   let index = font.index.unwrap_or(0);
-  let face = library
+  let mut face = library
     .new_face(&font.path, isize::try_from(index).unwrap_or(isize::MAX))?;
   size_face(&face, size_px)?;
-  apply_variations(library, &face, variations);
+  apply_variations(library, &mut face, variations);
   Ok(FaceEntry {
     face,
     path: font.path,
