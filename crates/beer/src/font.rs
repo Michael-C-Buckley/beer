@@ -7,8 +7,9 @@
 //! narrowed to fit the [`CellMetrics`] taken from the primary face. C interop
 //! goes through the `freetype`/`fontconfig` safe wrappers, except a few spots
 //! that reach the raw APIs: reading a face's fixed-strike array
-//! (`nearest_strike`), setting variable-font axes (`apply_variations`), and
-//! reading fontconfig's hinting switch (`fontconfig_hinting`).
+//! (`nearest_strike`), setting variable-font axes (`apply_variations`),
+//! emboldening outlines (`embolden_outline`), and reading fontconfig's hinting
+//! switch (`fontconfig_hinting`).
 use std::{collections::HashMap, fmt, fs, num::NonZeroUsize, path::PathBuf};
 
 use flub::Error;
@@ -21,6 +22,7 @@ use unicode_width::UnicodeWidthChar;
 mod raster;
 
 use raster::{
+  Embolden,
   adjust_metrics,
   cell_metrics,
   face_has_glyph,
@@ -386,7 +388,7 @@ impl Fonts {
       // Synthesize bold/italic only when the resolved face lacks the real
       // variant (most monospace families ship both).
       let (synth_bold, synth_italic) = synth_flags(face, style);
-      let bold = synth_bold || self.thicken;
+      let bold = self.embolden(synth_bold);
       let span = self.span(idx, if c.width() == Some(2) { 2 } else { 1 });
       let glyph =
         rasterize(face, c, bold, synth_italic, lcd, self.hinting, span)?;
@@ -412,7 +414,7 @@ impl Fonts {
       let lcd = self.subpixel != Subpixel::None;
       let face = &self.faces[face_idx].face;
       let (synth_bold, synth_italic) = synth_flags(face, style);
-      let bold = synth_bold || self.thicken;
+      let bold = self.embolden(synth_bold);
       let glyph = rasterize_index(
         face,
         gid,
@@ -425,6 +427,18 @@ impl Fonts {
       self.gcache.put(key, glyph);
     }
     self.gcache.get(&key).ok_or(FontError::CacheInvariant)
+  }
+
+  const fn embolden(&self, synth_bold: bool) -> Embolden {
+    if synth_bold && self.thicken {
+      Embolden::OutlineSmear
+    } else if synth_bold {
+      Embolden::Outline
+    } else if self.thicken {
+      Embolden::Smear
+    } else {
+      Embolden::None
+    }
   }
 
   /// Width a glyph from `face_idx` must fit, in pixels. The configured faces

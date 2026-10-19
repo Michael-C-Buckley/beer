@@ -17,6 +17,7 @@ use freetype::{
   Face,
   Library,
   Matrix,
+  RenderMode,
   Vector,
   bitmap::PixelMode,
   face::{LoadFlag, StyleFlag},
@@ -43,6 +44,17 @@ pub(super) fn synth_flags(face: &Face, style: Style) -> (bool, bool) {
   let synth_bold = style.bold && !flags.contains(StyleFlag::BOLD);
   let synth_italic = style.italic && !flags.contains(StyleFlag::ITALIC);
   (synth_bold, synth_italic)
+}
+
+/// How a glyph is thickened. `Smear` widens coverage by a pixel, which is what
+/// `thicken` asks for, and `Outline` falls back to it on faces without
+/// outlines. `OutlineSmear` is `Outline` with the `thicken` smear on top.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Embolden {
+  None,
+  Smear,
+  Outline,
+  OutlineSmear,
 }
 
 /// Pack a four-character axis tag into the big-endian `u32` OpenType uses.
@@ -345,7 +357,7 @@ pub(super) fn cell_metrics(
 pub(super) fn rasterize(
   face: &Face,
   c: char,
-  synth_bold: bool,
+  bold: Embolden,
   synth_italic: bool,
   lcd: bool,
   hinting: Hinting,
@@ -353,35 +365,25 @@ pub(super) fn rasterize(
 ) -> Result<Glyph, FontError> {
   let code = usize::try_from(u32::from(c)).unwrap_or(usize::MAX);
   let flags = load_flags(lcd, hinting);
-  rasterize_fit(
-    face,
-    synth_bold,
-    synth_italic,
-    flags,
-    span,
-    |face, flags| face.load_char(code, flags),
-  )
+  rasterize_fit(face, bold, synth_italic, flags, span, |face, flags| {
+    face.load_char(code, flags)
+  })
 }
 
 /// Rasterize by glyph index rather than character (the shaped path).
 pub(super) fn rasterize_index(
   face: &Face,
   gid: u32,
-  synth_bold: bool,
+  bold: Embolden,
   synth_italic: bool,
   lcd: bool,
   hinting: Hinting,
   span: Option<u32>,
 ) -> Result<Glyph, FontError> {
   let flags = load_flags(lcd, hinting);
-  rasterize_fit(
-    face,
-    synth_bold,
-    synth_italic,
-    flags,
-    span,
-    |face, flags| face.load_glyph(gid, flags),
-  )
+  rasterize_fit(face, bold, synth_italic, flags, span, |face, flags| {
+    face.load_glyph(gid, flags)
+  })
 }
 
 /// Rasterize, narrowing the outline when its advance overflows `span` pixels.
@@ -390,7 +392,7 @@ pub(super) fn rasterize_index(
 /// transform, so take the outline instead unless the glyph has none.
 fn rasterize_fit(
   face: &Face,
-  synth_bold: bool,
+  bold: Embolden,
   synth_italic: bool,
   mut flags: LoadFlag,
   span: Option<u32>,
@@ -402,7 +404,13 @@ fn rasterize_fit(
   {
     load(face, flags - LoadFlag::RENDER)?;
     let advance = face.glyph().advance().x;
-    let fit = (i64::from(span) << 6) - if synth_bold { 64 } else { 0 };
+    let fit = (i64::from(span) << 6)
+      - match bold {
+        Embolden::None => 0,
+        Embolden::Smear => 64,
+        Embolden::Outline => embolden_strength(face),
+        Embolden::OutlineSmear => embolden_strength(face) + 64,
+      };
     if advance > fit {
       flags |= LoadFlag::NO_BITMAP;
       let base = matrix.unwrap_or_else(identity_matrix);
@@ -413,12 +421,11 @@ fn rasterize_fit(
       });
     }
   }
-  let glyph =
-    rasterize_with(face, synth_bold, matrix, |face| load(face, flags))?;
+  let glyph = rasterize_with(face, bold, matrix, flags, &load)?;
   if glyph.width == 0 && flags.contains(LoadFlag::NO_BITMAP) {
     let shear = synth_italic.then(shear_matrix);
     let flags = flags - LoadFlag::NO_BITMAP;
-    return rasterize_with(face, synth_bold, shear, |face| load(face, flags));
+    return rasterize_with(face, bold, shear, flags, load);
   }
   Ok(glyph)
 }
@@ -505,20 +512,37 @@ pub(super) fn rasterize_scaled(
 
 pub(super) fn rasterize_with(
   face: &Face,
-  synth_bold: bool,
+  bold: Embolden,
   matrix: Option<Matrix>,
-  load: impl FnOnce(&Face) -> Result<(), freetype::Error>,
+  flags: LoadFlag,
+  load: impl FnOnce(&Face, LoadFlag) -> Result<(), freetype::Error>,
 ) -> Result<Glyph, FontError> {
+  let outline = matches!(bold, Embolden::Outline | Embolden::OutlineSmear);
+  let flags = if outline {
+    flags - LoadFlag::RENDER
+  } else {
+    flags
+  };
   // A shear transform fakes italics on a face that has no real oblique. It is
   // applied to the outline at load time, so reset it immediately after.
   if let Some(mut matrix) = matrix {
     face.set_transform(&mut matrix, &mut Vector { x: 0, y: 0 });
   }
-  let result = load(face);
+  let result = load(face, flags);
   if matrix.is_some() {
     face.set_transform(&mut identity_matrix(), &mut Vector { x: 0, y: 0 });
   }
   result?;
+  let outline_bold = outline && embolden_outline(face);
+  if outline {
+    face
+      .glyph()
+      .render_glyph(if flags.contains(LoadFlag::TARGET_LCD) {
+        RenderMode::Lcd
+      } else {
+        RenderMode::Normal
+      })?;
+  }
 
   let slot = face.glyph();
   let bitmap = slot.bitmap();
@@ -555,7 +579,7 @@ pub(super) fn rasterize_with(
   };
   // Fake bold by widening coverage one pixel to the right (colour glyphs are
   // left alone - there is no such thing as a bold emoji).
-  if synth_bold {
+  if bold != Embolden::None && !(outline_bold && bold == Embolden::Outline) {
     match &mut data {
       GlyphData::Mask(mask) => embolden(mask, width, height),
       GlyphData::Lcd(sub) => embolden_lcd(sub, width, height),
@@ -589,6 +613,35 @@ pub(super) const fn identity_matrix() -> Matrix {
     yx: 0,
     yy: 0x1_0000,
   }
+}
+
+/// Widen the loaded outline before it is rendered, so synthetic bold thickens
+/// strokes evenly instead of smearing antialiased coverage. It is applied
+/// horizontally only so the ink stays inside the cell's rows. Returns whether
+/// the slot held an outline.
+#[expect(
+  unsafe_code,
+  reason = "freetype-rs does not wrap FT_Outline_EmboldenXY"
+)]
+fn embolden_outline(face: &Face) -> bool {
+  if face.glyph().raw().format != ffi::FT_GLYPH_FORMAT_OUTLINE {
+    return false;
+  }
+  let strength = embolden_strength(face);
+  let slot = face.raw().glyph;
+  // SAFETY: the slot holds a loaded, unrendered outline owned by `face`, and
+  // nothing else borrows it until the render that follows.
+  unsafe {
+    ffi::FT_Outline_EmboldenXY(&raw mut (*slot).outline, strength, 0);
+  }
+  true
+}
+
+/// `FT_GlyphSlot_Embolden`'s strength of ppem/24, in 26.6 pixels.
+fn embolden_strength(face: &Face) -> ffi::FT_Pos {
+  face
+    .size_metrics()
+    .map_or(64, |m| ffi::FT_Pos::from(m.y_ppem) * 64 / 24)
 }
 
 /// Widen each row's coverage by one pixel (synthetic bold).
