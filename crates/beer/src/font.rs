@@ -519,6 +519,8 @@ impl Fonts {
       width: self.metrics.width * cells,
       cells,
       natural,
+      ascent: self.metrics.ascent,
+      height: self.metrics.height,
     })
   }
 

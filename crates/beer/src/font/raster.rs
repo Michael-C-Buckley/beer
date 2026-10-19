@@ -66,6 +66,70 @@ pub(super) struct Span {
   /// For a configured face, the advance in pixels per cell that its ordinary
   /// glyphs reach. Only glyphs wider than that are refitted.
   pub natural: Option<u32>,
+  /// The row band the ink must stay inside, as the baseline offset from the
+  /// row top and the row height in pixels.
+  pub ascent:  u32,
+  pub height:  u32,
+}
+
+/// A transform fitting an outline into its cells: horizontal and vertical
+/// scales in 16.16 and a shift in 26.6.
+#[derive(Clone, Copy)]
+pub(super) struct Fit {
+  pub sx: i64,
+  pub sy: i64,
+  pub dx: i64,
+  pub dy: i64,
+}
+
+/// Fit ink spanning `ink` (bottom, top) above the baseline into `width` and,
+/// when given, the row `band` (bottom, top), all in 26.6. A glyph whose
+/// `advance` passes `limit` is narrowed, one taller than the band is scaled
+/// uniformly and centred, and one merely sitting outside the band is shifted
+/// into it. `None` means it fits as drawn.
+pub(super) fn fit_outline(
+  advance: i64,
+  ink: (i64, i64),
+  limit: i64,
+  width: i64,
+  band: Option<(i64, i64)>,
+) -> Option<Fit> {
+  const ONE: i64 = 1 << 16;
+  let wide = advance > limit;
+  let sx = if wide { (width << 16) / advance } else { ONE };
+  let (bottom, top) = ink;
+  let Some((low, high)) = band.filter(|_| top > bottom) else {
+    return wide.then_some(Fit {
+      sx,
+      sy: ONE,
+      dx: 0,
+      dy: 0,
+    });
+  };
+  if top - bottom > high - low {
+    let s = sx.min(((high - low) << 16) / (top - bottom));
+    let dx = (advance.min(width) - ((advance * s) >> 16)) / 2;
+    let dy = (low + high - (((bottom + top) * s) >> 16)) / 2;
+    return Some(Fit {
+      sx: s,
+      sy: s,
+      dx,
+      dy,
+    });
+  }
+  let dy = if top > high {
+    high - top
+  } else if bottom < low {
+    low - bottom
+  } else {
+    0
+  };
+  (wide || dy != 0).then_some(Fit {
+    sx,
+    sy: ONE,
+    dx: 0,
+    dy,
+  })
 }
 
 /// Pack a four-character axis tag into the big-endian `u32` OpenType uses.
@@ -399,10 +463,11 @@ pub(super) fn rasterize_index(
 
 /// Rasterize, narrowing the outline when its advance overflows `span`. A
 /// fallback face's glyph can be wider than the cells it occupies (a
-/// proportional em dash is a full em). The glyph is rendered as loaded first,
-/// so one that fits costs a single load. An embedded bitmap strike ignores the
-/// transform, so a narrowed glyph takes the outline instead, or keeps the
-/// bitmap when it has none.
+/// proportional em dash is a full em). Ink past the ascent or descent is also
+/// fitted into the row, since each row repaints alone and clips what spills
+/// out of it. The glyph is rendered as loaded first, so one that fits costs a
+/// single load. An embedded bitmap strike ignores the transform, so a refitted
+/// glyph takes the outline instead, or keeps the bitmap when it has none.
 fn rasterize_fit(
   face: &Face,
   bold: Embolden,
@@ -412,11 +477,14 @@ fn rasterize_fit(
   load: impl Fn(&Face, LoadFlag) -> Result<(), freetype::Error>,
 ) -> Result<Glyph, FontError> {
   let matrix = synth_italic.then(shear_matrix);
-  let glyph = rasterize_with(face, bold, matrix, flags, &load)?;
+  let shear = matrix.map(|m| (m, Vector::default()));
+  let glyph = rasterize_with(face, bold, shear, flags, &load)?;
   let Some(span) = span.filter(|_| face.is_scalable()) else {
     return Ok(glyph);
   };
-  let advance = face.glyph().advance().x;
+  let slot = face.glyph();
+  let advance = slot.advance().x;
+  let ink = slot.metrics();
   let fit = (i64::from(span.width) << 6)
     - match bold {
       Embolden::None => 0,
@@ -431,20 +499,36 @@ fn rasterize_fit(
       Some(_) => glyph,
     }
   };
-  if advance <= limit {
+  // Colour glyphs are scaled to the row height when drawn, so only the
+  // horizontal fit applies to them.
+  let vertical = !matches!(glyph.data, GlyphData::Color(_))
+    && span.natural.is_none_or(|_| advance > limit);
+  let band = vertical.then(|| {
+    let ascent = i64::from(span.ascent) << 6;
+    (ascent - (i64::from(span.height) << 6), ascent)
+  });
+  let Some(to) = fit_outline(
+    advance,
+    (ink.horiBearingY - ink.height, ink.horiBearingY),
+    limit,
+    fit,
+    band,
+  ) else {
     return Ok(crop(glyph));
-  }
-  let base = matrix.unwrap_or_else(identity_matrix);
-  let narrowed = Matrix {
-    xx: base.xx * fit / advance,
-    xy: base.xy * fit / advance,
-    ..base
   };
+  let base = matrix.unwrap_or_else(identity_matrix);
+  let fitted = Matrix {
+    xx: (base.xx * to.sx) >> 16,
+    xy: (base.xy * to.sx) >> 16,
+    yx: (base.yx * to.sy) >> 16,
+    yy: (base.yy * to.sy) >> 16,
+  };
+  let delta = Vector { x: to.dx, y: to.dy };
   let flags = flags | LoadFlag::NO_BITMAP;
-  let refit = rasterize_with(face, bold, Some(narrowed), flags, load)?;
+  let refit = rasterize_with(face, bold, Some((fitted, delta)), flags, load)?;
   let glyph = if refit.width == 0 { glyph } else { refit };
   Ok(crop(Glyph {
-    narrow: true,
+    narrow: advance > limit,
     ..glyph
   }))
 }
@@ -562,7 +646,7 @@ pub(super) fn rasterize_scaled(
 pub(super) fn rasterize_with(
   face: &Face,
   bold: Embolden,
-  matrix: Option<Matrix>,
+  transform: Option<(Matrix, Vector)>,
   flags: LoadFlag,
   load: impl FnOnce(&Face, LoadFlag) -> Result<(), freetype::Error>,
 ) -> Result<Glyph, FontError> {
@@ -574,11 +658,11 @@ pub(super) fn rasterize_with(
   };
   // A shear transform fakes italics on a face that has no real oblique. It is
   // applied to the outline at load time, so reset it immediately after.
-  if let Some(mut matrix) = matrix {
-    face.set_transform(&mut matrix, &mut Vector { x: 0, y: 0 });
+  if let Some((mut matrix, mut delta)) = transform {
+    face.set_transform(&mut matrix, &mut delta);
   }
   let result = load(face, flags);
-  if matrix.is_some() {
+  if transform.is_some() {
     face.set_transform(&mut identity_matrix(), &mut Vector { x: 0, y: 0 });
   }
   result?;

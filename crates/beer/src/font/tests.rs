@@ -1,5 +1,5 @@
 use super::{
-  raster::{crop_ink, embolden, pack_tag},
+  raster::{crop_ink, embolden, fit_outline, pack_tag},
   *,
 };
 
@@ -202,6 +202,23 @@ fn glyphs_are_cached() {
   let before = f.cache.len();
   f.glyph('a', Style::default(), 1).unwrap();
   assert_eq!(f.cache.len(), before, "second lookup must hit the cache");
+}
+
+#[test]
+fn outlines_fit_the_row_band() {
+  const ONE: i64 = 1 << 16;
+  // A 10px cell over a 16px row with the baseline 4px above its bottom.
+  let band = Some((-4 << 6, 12 << 6));
+  let fit = |advance, ink| {
+    fit_outline(advance, ink, 640, 640, band).map(|f| (f.sx, f.sy, f.dy))
+  };
+  assert_eq!(fit(640, (0, 640)), None);
+  assert_eq!(fit(1280, (0, 640)), Some((ONE / 2, ONE, 0)));
+  assert_eq!(fit(640, (0, 14 << 6)), Some((ONE, ONE, -2 << 6)));
+  assert_eq!(fit(640, (-8 << 6, 24 << 6)), Some((ONE / 2, ONE / 2, 0)));
+  let tall = fit_outline(640, (-8 << 6, 24 << 6), 640, 640, band);
+  assert_eq!(tall.map(|f| f.dx), Some(160));
+  assert!(fit_outline(640, (0, 14 << 6), 640, 640, None).is_none());
 }
 
 #[test]
