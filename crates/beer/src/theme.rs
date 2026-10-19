@@ -27,6 +27,14 @@ pub struct Theme {
   pub match_bg:         Rgb,
   pub current_match_bg: Rgb,
   pub search_bar_bg:    Rgb,
+  /// Tab-bar strip, and the labels of the tabs running in the background.
+  pub tab_bg:           Rgb,
+  pub tab_fg:           Rgb,
+  /// Background and text of the tab whose terminal is on screen.
+  pub tab_active_bg:    Rgb,
+  pub tab_active_fg:    Rgb,
+  /// Marker on a background tab that has produced unseen output.
+  pub tab_unread:       Rgb,
   pub palette:          [Rgb; 256],
   pub bold_as_bright:   bool,
   /// Background opacity, 0 (transparent) - 255 (opaque).
@@ -49,6 +57,11 @@ impl Default for Theme {
       match_bg: MATCH_BG,
       current_match_bg: CURRENT_MATCH_BG,
       search_bar_bg: SEARCH_BAR_BG,
+      tab_bg: TAB_BG,
+      tab_fg: TAB_FG,
+      tab_active_bg: TAB_ACTIVE_BG,
+      tab_active_fg: TAB_ACTIVE_FG,
+      tab_unread: TAB_UNREAD,
       palette,
       bold_as_bright: true,
       alpha: 255,
@@ -81,6 +94,11 @@ impl Theme {
     set(&mut theme.selection_bg, &c.selection_background);
     set(&mut theme.match_bg, &c.match_background);
     set(&mut theme.current_match_bg, &c.match_current_background);
+    set(&mut theme.tab_bg, &c.tab_background);
+    set(&mut theme.tab_fg, &c.tab_foreground);
+    set(&mut theme.tab_active_bg, &c.tab_active_background);
+    set(&mut theme.tab_active_fg, &c.tab_active_foreground);
+    set(&mut theme.tab_unread, &c.tab_unread);
     theme.cursor = c.cursor.as_deref().and_then(parse_color);
     theme.selection_fg =
       c.selection_foreground.as_deref().and_then(parse_color);
@@ -169,6 +187,11 @@ const SELECTION_BG: Rgb = Rgb(0x44, 0x47, 0x5A);
 const MATCH_BG: Rgb = Rgb(0x5A, 0x51, 0x2A);
 const CURRENT_MATCH_BG: Rgb = Rgb(0xB8, 0x8A, 0x2A);
 const SEARCH_BAR_BG: Rgb = Rgb(0x30, 0x30, 0x40);
+const TAB_BG: Rgb = Rgb(0x1C, 0x1C, 0x1C);
+const TAB_FG: Rgb = Rgb(0xB0, 0xB0, 0xB0);
+const TAB_ACTIVE_BG: Rgb = Rgb(0x76, 0x82, 0x98);
+const TAB_ACTIVE_FG: Rgb = Rgb(0xFF, 0xFF, 0xFF);
+const TAB_UNREAD: Rgb = Rgb(0xFA, 0xBD, 0x2F);
 
 /// Overwrite palette entries `[base, base+specs.len())` from hex specs.
 fn apply_palette(palette: &mut [Rgb; 256], base: usize, specs: &[String]) {

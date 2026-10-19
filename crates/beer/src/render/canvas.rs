@@ -223,6 +223,55 @@ impl Canvas<'_> {
     self.pixels[i + 3] = 0xFF;
   }
 
+  /// Fill a rectangle with antialiased corners of radius `r`, clamped to half
+  /// the shorter side.
+  #[expect(
+    clippy::many_single_char_names,
+    reason = "matches the rect-drawing vocabulary of the other Canvas fills"
+  )]
+  pub(super) fn fill_round_rect(
+    &mut self,
+    x0: i32,
+    y0: i32,
+    w: u32,
+    h: u32,
+    r: u32,
+    c: Rgb,
+  ) {
+    let r = r.min(w / 2).min(h / 2);
+    if r == 0 || w == 0 || h == 0 {
+      self.fill_rect(x0, y0, w, h, c);
+      return;
+    }
+    let (ri, wi, hi) = (r as i32, w as i32, h as i32);
+    self.fill_rect(x0 + ri, y0, w - 2 * r, h, c);
+    self.fill_rect(x0, y0 + ri, r, h - 2 * r, c);
+    self.fill_rect(x0 + wi - ri, y0 + ri, r, h - 2 * r, c);
+    let rf = f64::from(r);
+    for (cx, cy, ox, oy) in [
+      (x0 + ri, y0 + ri, x0, y0),
+      (x0 + wi - ri, y0 + ri, x0 + wi - ri, y0),
+      (x0 + ri, y0 + hi - ri, x0, y0 + hi - ri),
+      (x0 + wi - ri, y0 + hi - ri, x0 + wi - ri, y0 + hi - ri),
+    ] {
+      for py in 0..ri {
+        for px in 0..ri {
+          let (x, y) = (ox + px, oy + py);
+          let (dx, dy) = (
+            f64::from(x) + 0.5 - f64::from(cx),
+            f64::from(y) + 0.5 - f64::from(cy),
+          );
+          let cov = (rf - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+          if cov >= 1.0 {
+            self.put(x, y, c);
+          } else if cov > 0.0 {
+            self.blend(x, y, c, (cov * 255.0) as u8);
+          }
+        }
+      }
+    }
+  }
+
   /// Set a single opaque pixel.
   pub(super) fn put(&mut self, x: i32, y: i32, c: Rgb) {
     if let Some(i) = self.index(x, y) {

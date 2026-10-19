@@ -135,6 +135,16 @@ channel).
 *match-background* = _color_, *match-current-background* = _color_
 	Highlight colours for search matches and the focused match.
 
+*tab-background* = _color_, *tab-foreground* = _color_
+	The tab-bar strip and the labels of the tabs running in the background.
+	Default _#1c1c1c_ and _#b0b0b0_.
+
+*tab-active-background* = _color_, *tab-active-foreground* = _color_
+	The plate and label of the tab on screen. Default _#768298_ and _#ffffff_.
+
+*tab-unread* = _color_
+	The *[tabs]* _unread-indicator_ marker. Default _#fabd2f_.
+
 *alpha* = _float_
 	Background opacity, _0.0_ (transparent) to _1.0_ (opaque). Default _1.0_.
 
@@ -158,6 +168,105 @@ channel).
 
 *blink* = _bool_
 	Whether the cursor blinks by default. Default _false_.
+
+# [tabs]
+
+Several terminals in one window. Each tab owns a shell, a scrollback, and a
+title. Background tabs keep reading their shells and are resized with the
+window.
+
+All lengths are logical pixels and scale with the output.
+
+*enabled* = _bool_
+	Whether tabs are offered. When off the bar is never drawn and the default
+	tab bindings are not installed, though tab actions bound explicitly under
+	*[key-bindings]* still work. Default _false_.
+
+*hide-when-single* = _bool_
+	Keep the bar hidden while a window holds one tab, so a single-tab window is
+	exactly as large as it would be without tabs. Default _true_.
+
+*position* = _top_ | _bottom_ | _left_ | _right_
+	Which edge the bar occupies. Default _bottom_. A top or bottom bar is as thick
+	as *height* plus a *margin* each side, and a left or right bar as thick as
+	*tab-width* plus its margins. The grid loses that whole strip.
+
+*style* = _square_ | _rounded_ | _pill_ | _underline_
+	How each tab is drawn. _pill_ (the default) rounds the ends fully and
+	_rounded_ uses *corner-radius*. _underline_ draws no plate at all and marks
+	the active tab with a rule along the edge the grid is on.
+
+*layout* = _fill_ | _floating_
+	_fill_ (the default) divides the bar equally between the tabs, so they
+	always span it. _floating_ gives each tab a fixed *tab-width* and leaves
+	the rest of the strip bare. Tabs that would run off the end are not drawn.
+
+*height* = _integer_
+	A tab's height on a top/bottom bar, where the strip is this plus a *margin*
+	on each side. On a left/right bar it is a tab's length under _floating_
+	layout, and _fill_ ignores it. Default _26_.
+
+*tab-width* = _integer_
+	A tab's length along a top/bottom bar under _floating_ layout, and its
+	width down a left/right one. As with *height*, the strip adds a *margin*
+	each side. Default _180_.
+
+*tab-padding* = _integer_
+	Gap between neighboring tabs. Default _10_.
+
+*label-padding* = _integer_
+	Gap between a tab's edge and its label. Default _15_.
+
+*margin* = _integer_
+	Gap between the bar's edges and the tabs inside it, on both axes. Since the
+	strip is sized around the tabs, raising this thickens the bar rather than
+	thinning the tabs. Default _8_.
+
+*corner-radius* = _integer_
+	Corner rounding for the _rounded_ style, clamped to half the tab's shorter
+	side. Default _20_.
+
+*status* = _bool_
+	Mark each tab with whether a command is running, the last one succeeded,
+	or the last one failed. Default _true_.
+
+	A running command is detected from the pty's foreground process group, so
+	it works with any shell. Telling success from failure needs the shell to
+	report exit status through OSC 133. The job check is sampled per tab on a
+	slow timer, which is never armed when this is _false_.
+
+*unread-indicator* = _string_
+	Marker drawn before a tab's label for unseen output and, when *status* is
+	on, for activity. Busy tabs use *[colors]* _tab-unread_, finished ones the
+	palette's green, and failed ones its red. Empty disables it. Default _"●"_.
+
+*inherit-cwd* = _bool_
+	Open new tabs in the active tab's working directory, which needs the shell
+	to report it via OSC 7. Default _true_.
+
+*default-title* = _string_
+	Label for a tab whose terminal has set no title. Default _"beer"_.
+
+*number-labels* = _bool_
+	Prefix each label with its 1-based index, so the _tab-N_ bindings can be
+	read off the bar. Default _true_.
+
+*cycle* = _bool_
+	Wrap around at the ends when stepping to the next or previous tab. Default
+	_true_.
+
+*confirm-close* = _bool_
+	Ask before closing a tab whose shell has a foreground job, the way *[main]*
+	_confirm-close_ guards a window. Default _true_.
+
+```
+[tabs]
+position = "left"
+style = "pill"
+layout = "floating"
+tab-width = 180
+height = 30
+```
 
 # [scrollback]
 
@@ -199,8 +308,13 @@ _"none"_ unbinds the chord.
 Recognized actions: _copy_, _paste_, _paste-primary_, _scrollback-up_,
 _scrollback-down_, _scrollback-top_, _scrollback-bottom_, _search_,
 _font-increase_, _font-decrease_, _font-reset_, _fullscreen_, _new-window_,
-_jump-prompt-up_, _jump-prompt-down_, _pipe-command-output_, _pipe-visible_,
-_pipe-scrollback_, _url-mode_, _url-copy_, _unicode-input_.
+_new-tab_, _close-tab_, _tab-next_, _tab-prev_, _tab-move-left_,
+_tab-move-right_, _tab-1_ ... _tab-9_, _tab-last_, _jump-prompt-up_,
+_jump-prompt-down_, _pipe-command-output_, _pipe-visible_, _pipe-scrollback_,
+_url-mode_, _url-copy_, _unicode-input_.
+
+_tab-1_ through _tab-9_ activate a tab by position and do nothing when the
+window holds fewer. _tab-last_ activates the final one whatever its position.
 
 _pipe-visible_ and _pipe-scrollback_ feed the on-screen text or the whole
 scrollback to the *[shell-integration]* _pipe-command_, like

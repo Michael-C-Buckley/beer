@@ -21,6 +21,14 @@ pub enum Action {
   FontReset,
   Fullscreen,
   NewWindow,
+  NewTab,
+  CloseTab,
+  TabNext,
+  TabPrev,
+  TabMoveLeft,
+  TabMoveRight,
+  /// Activate the nth tab, counting from 1, or the last one for `0`.
+  TabGoto(u8),
   JumpPromptUp,
   JumpPromptDown,
   PipeCommandOutput,
@@ -47,6 +55,13 @@ impl Action {
       "font-reset" => Self::FontReset,
       "fullscreen" => Self::Fullscreen,
       "new-window" => Self::NewWindow,
+      "new-tab" => Self::NewTab,
+      "close-tab" => Self::CloseTab,
+      "tab-next" => Self::TabNext,
+      "tab-prev" | "tab-previous" => Self::TabPrev,
+      "tab-move-left" => Self::TabMoveLeft,
+      "tab-move-right" => Self::TabMoveRight,
+      "tab-last" => Self::TabGoto(0),
       "jump-prompt-up" => Self::JumpPromptUp,
       "jump-prompt-down" => Self::JumpPromptDown,
       "pipe-command-output" => Self::PipeCommandOutput,
@@ -55,7 +70,13 @@ impl Action {
       "url-mode" => Self::UrlMode,
       "url-copy" => Self::UrlCopy,
       "unicode-input" => Self::UnicodeInput,
-      _ => return None,
+      other => {
+        return other
+          .strip_prefix("tab-")
+          .and_then(|n| n.parse::<u8>().ok())
+          .filter(|&n| (1..=9).contains(&n))
+          .map(Self::TabGoto);
+      },
     })
   }
 }
@@ -106,7 +127,11 @@ impl Chord {
     {
       return false;
     }
-    event.keysym == self.key
+    // xkb turns Shift+Tab into `ISO_Left_Tab`.
+    let tabbed = self.key == Keysym::Tab
+      && matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab);
+    tabbed
+      || event.keysym == self.key
       || matches!(
           (self.key.key_char(), event.keysym.key_char()),
           (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b)
@@ -187,6 +212,7 @@ impl Bindings {
     key_bindings: &HashMap<String, String>,
     text_bindings: &HashMap<String, String>,
     mouse_bindings: &HashMap<String, String>,
+    tabs: bool,
   ) -> Self {
     let mut keys: Vec<(Chord, Action)> = Vec::new();
     let mut add = |chord: &str, action: Action| {
@@ -201,7 +227,8 @@ impl Bindings {
         keys.push((c, action));
       }
     };
-    for (chord, action) in DEFAULT_BINDINGS {
+    let tab_defaults = if tabs { DEFAULT_TAB_BINDINGS } else { &[] };
+    for (chord, action) in DEFAULT_BINDINGS.iter().chain(tab_defaults) {
       if let Some(a) = Action::parse(action) {
         add(chord, a);
       }
@@ -315,6 +342,27 @@ const DEFAULT_BINDINGS: &[(&str, &str)] = &[
   ("Ctrl+Shift+U", "unicode-input"),
 ];
 
+/// Built-in tab bindings, installed only while `tabs.enabled` is set.
+const DEFAULT_TAB_BINDINGS: &[(&str, &str)] = &[
+  ("Ctrl+Shift+T", "new-tab"),
+  ("Ctrl+Shift+W", "close-tab"),
+  ("Ctrl+Page_Down", "tab-next"),
+  ("Ctrl+Page_Up", "tab-prev"),
+  ("Ctrl+Tab", "tab-next"),
+  ("Ctrl+Shift+Tab", "tab-prev"),
+  ("Ctrl+Shift+Page_Down", "tab-move-right"),
+  ("Ctrl+Shift+Page_Up", "tab-move-left"),
+  ("Alt+1", "tab-1"),
+  ("Alt+2", "tab-2"),
+  ("Alt+3", "tab-3"),
+  ("Alt+4", "tab-4"),
+  ("Alt+5", "tab-5"),
+  ("Alt+6", "tab-6"),
+  ("Alt+7", "tab-7"),
+  ("Alt+8", "tab-8"),
+  ("Alt+9", "tab-last"),
+];
+
 /// Built-in default mouse bindings (chord, action name). Left-button select and
 /// drag are built-in gestures, not bindings, so only the other buttons appear.
 const DEFAULT_MOUSE_BINDINGS: &[(&str, &str)] = &[("Middle", "paste-primary")];
@@ -420,8 +468,12 @@ mod tests {
 
   #[test]
   fn default_copy_binding_matches_case_insensitively() {
-    let b =
-      Bindings::from_config(&HashMap::new(), &HashMap::new(), &HashMap::new());
+    let b = Bindings::from_config(
+      &HashMap::new(),
+      &HashMap::new(),
+      &HashMap::new(),
+      false,
+    );
     let mods = Modifiers {
       ctrl: true,
       shift: true,
@@ -434,11 +486,61 @@ mod tests {
   }
 
   #[test]
+  fn tab_actions_parse() {
+    assert_eq!(Action::parse("tab-1"), Some(Action::TabGoto(1)));
+    assert_eq!(Action::parse("tab-9"), Some(Action::TabGoto(9)));
+    assert_eq!(Action::parse("tab-last"), Some(Action::TabGoto(0)));
+    assert_eq!(Action::parse("tab-0"), None);
+    assert_eq!(Action::parse("tab-10"), None);
+    assert_eq!(Action::parse("tab-nope"), None);
+    assert_eq!(Action::parse("tab-next"), Some(Action::TabNext));
+  }
+
+  #[test]
+  fn shift_tab_matches_a_chord_written_with_tab() {
+    let b = Bindings::from_config(
+      &HashMap::new(),
+      &HashMap::new(),
+      &HashMap::new(),
+      true,
+    );
+    let ctrl_shift = Modifiers {
+      ctrl: true,
+      shift: true,
+      ..NONE
+    };
+    assert_eq!(
+      b.action(&key(Keysym::ISO_Left_Tab), ctrl_shift),
+      Some(Action::TabPrev)
+    );
+    assert_eq!(b.action(&key(Keysym::Tab), NONE), None);
+  }
+
+  #[test]
+  fn tab_defaults_follow_tabs_enabled() {
+    let alt = Modifiers { alt: true, ..NONE };
+    let on = Bindings::from_config(
+      &HashMap::new(),
+      &HashMap::new(),
+      &HashMap::new(),
+      true,
+    );
+    assert_eq!(on.action(&key(Keysym::_2), alt), Some(Action::TabGoto(2)));
+    let off = Bindings::from_config(
+      &HashMap::new(),
+      &HashMap::new(),
+      &HashMap::new(),
+      false,
+    );
+    assert_eq!(off.action(&key(Keysym::_2), alt), None);
+  }
+
+  #[test]
   fn config_overrides_and_unbinds() {
     let mut kb = HashMap::new();
     kb.insert("Ctrl+Shift+C".to_string(), "none".to_string());
     kb.insert("Ctrl+y".to_string(), "copy".to_string());
-    let b = Bindings::from_config(&kb, &HashMap::new(), &HashMap::new());
+    let b = Bindings::from_config(&kb, &HashMap::new(), &HashMap::new(), false);
     let cs = Modifiers {
       ctrl: true,
       shift: true,
@@ -453,7 +555,7 @@ mod tests {
   fn text_binding_unescapes() {
     let mut tb = HashMap::new();
     tb.insert("Ctrl+Shift+Return".to_string(), "\\x1b\\r".to_string());
-    let b = Bindings::from_config(&HashMap::new(), &tb, &HashMap::new());
+    let b = Bindings::from_config(&HashMap::new(), &tb, &HashMap::new(), false);
     let mods = Modifiers {
       ctrl: true,
       shift: true,
@@ -465,8 +567,12 @@ mod tests {
   #[test]
   fn mouse_bindings_default_override_and_unbind() {
     // Default: middle button pastes the primary selection.
-    let b =
-      Bindings::from_config(&HashMap::new(), &HashMap::new(), &HashMap::new());
+    let b = Bindings::from_config(
+      &HashMap::new(),
+      &HashMap::new(),
+      &HashMap::new(),
+      false,
+    );
     assert_eq!(
       b.mouse_action(MouseButton::Middle, NONE),
       Some(Action::PastePrimary)
@@ -477,7 +583,7 @@ mod tests {
     let mut mb = HashMap::new();
     mb.insert("Right".to_string(), "paste".to_string());
     mb.insert("Middle".to_string(), "none".to_string());
-    let b = Bindings::from_config(&HashMap::new(), &HashMap::new(), &mb);
+    let b = Bindings::from_config(&HashMap::new(), &HashMap::new(), &mb, false);
     assert_eq!(
       b.mouse_action(MouseButton::Right, NONE),
       Some(Action::Paste)

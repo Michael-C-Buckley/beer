@@ -427,7 +427,6 @@ impl Term {
     self.progress
   }
 
-  #[cfg_attr(not(test), expect(dead_code, reason = "read by the tab bar"))]
   pub const fn command_state(&self) -> CommandState {
     self.command
   }

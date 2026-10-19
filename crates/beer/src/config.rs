@@ -19,6 +19,7 @@ pub struct Config {
   pub main:              Main,
   pub colors:            Colors,
   pub cursor:            Cursor,
+  pub tabs:              Tabs,
   pub scrollback:        Scrollback,
   pub bell:              Bell,
   pub mouse:             Mouse,
@@ -45,6 +46,126 @@ pub struct Cursor {
   pub style: Option<String>,
   /// Whether the cursor blinks by default.
   pub blink: bool,
+}
+
+/// Which edge of the window the tab bar occupies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TabPosition {
+  Top,
+  #[default]
+  Bottom,
+  Left,
+  Right,
+}
+
+impl TabPosition {
+  pub const fn vertical(self) -> bool {
+    matches!(self, Self::Left | Self::Right)
+  }
+}
+
+/// How each tab is drawn on the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TabStyle {
+  /// Plain rectangles.
+  Square,
+  /// Rectangles with `corner-radius` rounded corners.
+  Rounded,
+  /// Fully rounded ends, ignoring `corner-radius`.
+  #[default]
+  Pill,
+  /// No fill at all. The active tab is marked by a rule along the grid edge.
+  Underline,
+}
+
+/// How tabs are placed along the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TabLayout {
+  /// Divide the bar equally between the tabs, so they always fill it.
+  #[default]
+  Fill,
+  /// Give each tab a fixed `tab-width`, leaving the rest of the bar bare.
+  Floating,
+}
+
+/// `[tabs]`: several terminals in one window, switched by binding or by
+/// clicking the tab bar. Lengths are logical pixels, scaled with the output.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "independent tab-behavior toggles"
+)]
+pub struct Tabs {
+  /// Off hides the bar and leaves out the default tab bindings.
+  pub enabled:          bool,
+  /// Keep the bar hidden while a window holds one tab.
+  pub hide_when_single: bool,
+  /// Which edge the bar occupies.
+  pub position:         TabPosition,
+  /// How each tab is drawn.
+  pub style:            TabStyle,
+  /// How tabs are distributed along the bar.
+  pub layout:           TabLayout,
+  /// Each tab's height on a top/bottom bar, which is this plus `margin` on
+  /// each side. On a left/right bar, a tab's length under floating layout.
+  pub height:           u32,
+  /// Tab length along a top/bottom bar under `floating` layout. A left/right
+  /// bar is this plus `margin` on each side.
+  pub tab_width:        u32,
+  /// Gap between neighboring tabs.
+  pub tab_padding:      u32,
+  /// Gap between a tab's edge and its label.
+  pub label_padding:    u32,
+  /// Gap between the bar's edges and the tabs inside it.
+  pub margin:           u32,
+  /// Corner rounding for the `rounded` style.
+  pub corner_radius:    u32,
+  /// Marker shown on a background tab that has produced output since it was
+  /// last on screen. Empty disables it.
+  pub unread_indicator: String,
+  /// Mark each label with whether its tab is running, finished, or failed.
+  pub status:           bool,
+  /// Open new tabs in the active tab's working directory (needs OSC 7).
+  pub inherit_cwd:      bool,
+  /// Label shown for a tab whose terminal has set no title.
+  pub default_title:    String,
+  /// Prefix each label with its 1-based index, so the `tab-N` bindings read
+  /// off the bar.
+  pub number_labels:    bool,
+  /// Wrap around at the ends when stepping to the next/previous tab.
+  pub cycle:            bool,
+  /// Confirm before closing a tab whose shell has a foreground job, the way
+  /// `main.confirm-close` guards a window.
+  pub confirm_close:    bool,
+}
+
+impl Default for Tabs {
+  fn default() -> Self {
+    Self {
+      enabled:          false,
+      hide_when_single: true,
+      position:         TabPosition::default(),
+      style:            TabStyle::default(),
+      layout:           TabLayout::default(),
+      height:           26,
+      tab_width:        180,
+      tab_padding:      10,
+      label_padding:    15,
+      margin:           8,
+      corner_radius:    20,
+      unread_indicator: "●".to_string(),
+      status:           true,
+      inherit_cwd:      true,
+      default_title:    "beer".to_string(),
+      number_labels:    true,
+      cycle:            true,
+      confirm_close:    true,
+    }
+  }
 }
 
 /// `[bell]`: what happens on `BEL` (0x07).
@@ -168,6 +289,13 @@ pub struct Colors {
   pub bright:                   Option<Vec<String>>,
   pub match_background:         Option<String>,
   pub match_current_background: Option<String>,
+  /// Tab-bar strip, its labels, and the accents that mark the active tab.
+  pub tab_background:           Option<String>,
+  pub tab_foreground:           Option<String>,
+  pub tab_active_background:    Option<String>,
+  pub tab_active_foreground:    Option<String>,
+  /// Color of the unread-output marker on a background tab.
+  pub tab_unread:               Option<String>,
   /// Background opacity, 0.0 (transparent) - 1.0 (opaque).
   pub alpha:                    Option<f32>,
   /// Render bold text with the bright palette variant.
@@ -485,6 +613,10 @@ mod tests {
     assert_eq!(c.main.font, "monospace");
     assert_eq!(c.main.font_size, 16);
     assert_eq!(c.scrollback.lines, 10_000);
+    assert_eq!(c.tabs.position, TabPosition::Bottom);
+    assert_eq!(c.tabs.style, TabStyle::Pill);
+    assert!(!c.tabs.enabled);
+    assert!(c.tabs.hide_when_single);
   }
 
   #[test]

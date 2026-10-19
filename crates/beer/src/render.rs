@@ -29,12 +29,14 @@ mod decorations;
 mod geometry;
 mod glyph;
 mod images;
+mod tab_bar;
 
 use canvas::Canvas;
 use decorations::draw_decorations;
 use geometry::{draw_braille, draw_geometric, is_braille, is_geometric};
 use glyph::{blit_glyph, blit_glyph_clipped};
 use images::{draw_image_cells, draw_placeholders};
+pub use tab_bar::{BarLayout, TabLabel};
 /// Per-frame constants shared by every row: the colour scheme, focus, and the
 /// current blink phase.
 #[derive(Clone, Copy, Debug)]
@@ -89,8 +91,12 @@ const fn blink_hidden(cell: &Cell, blink_on: bool, rapid_on: bool) -> bool {
 #[derive(Debug)]
 pub struct Renderer {
   fonts: Fonts,
-  /// Inner padding `(x, y)` in pixels between the window edge and the grid.
+  /// The grid's physical-pixel origin. Renderers are shared by every window at
+  /// one scale, so the painting window sets its own before it draws.
   pad:   (i32, i32),
+  /// The horizontal band `(x, width)` that row repaints clear, which stops
+  /// short of a tab bar on the left or right edge.
+  band:  (i32, u32),
   /// Configured coverage compositing mode (downgraded to `Native` per frame
   /// when the background is translucent).
   blend: AlphaBlending,
@@ -109,6 +115,7 @@ impl Renderer {
     Self {
       fonts,
       pad: (0, 0),
+      band: (0, u32::MAX),
       blend: AlphaBlending::default(),
     }
   }
@@ -117,8 +124,9 @@ impl Renderer {
     self.fonts.metrics()
   }
 
-  pub const fn set_padding(&mut self, pad_x: u32, pad_y: u32) {
-    self.pad = (pad_x as i32, pad_y as i32);
+  pub const fn set_insets(&mut self, x: u32, y: u32, band_x: u32, band_w: u32) {
+    self.pad = (x as i32, y as i32);
+    self.band = (band_x as i32, band_w);
   }
 
   pub const fn set_alpha_blending(&mut self, blend: AlphaBlending) {
@@ -187,10 +195,11 @@ impl Renderer {
     let (pad_x, pad_y) = self.pad;
     let cols = grid.cols();
     let row_top = pad_y + y as i32 * m.height as i32;
+    let (band_x, band_w) = self.band;
     canvas.fill_rect_a(
-      0,
+      band_x,
       row_top,
-      width as u32,
+      band_w.min(width as u32),
       m.height,
       theme.bg,
       theme.alpha,
@@ -417,7 +426,14 @@ impl Renderer {
     let m = self.fonts.metrics();
     let (pad_x, pad_y) = self.pad;
     let row_top = pad_y + row as i32 * m.height as i32;
-    canvas.fill_rect(0, row_top, width as u32, m.height, theme.search_bar_bg);
+    let (band_x, band_w) = self.band;
+    canvas.fill_rect(
+      band_x,
+      row_top,
+      band_w.min(width as u32),
+      m.height,
+      theme.search_bar_bg,
+    );
     let style = Style {
       bold:   false,
       italic: false,

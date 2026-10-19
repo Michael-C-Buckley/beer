@@ -36,6 +36,18 @@ table of _beer.toml_(5).
 :  Toggle fullscreen
 |  Ctrl+Shift+N
 :  Open a new window in the shell's current directory
+|  Ctrl+Shift+T
+:  Open a new tab in the shell's current directory
+|  Ctrl+Shift+W
+:  Close the current tab
+|  Ctrl+Tab / Ctrl+Shift+Tab
+:  Switch to the next / previous tab
+|  Ctrl+Page_Down / Ctrl+Page_Up
+:  Switch to the next / previous tab
+|  Ctrl+Shift+Page_Down / Ctrl+Shift+Page_Up
+:  Move the current tab right / left along the bar
+|  Alt+1 ... Alt+8 / Alt+9
+:  Switch to that tab / the last tab
 |  Ctrl+Shift+Up / Ctrl+Shift+Down
 :  Jump to the previous / next shell prompt (OSC 133)
 |  Ctrl+Shift+O
@@ -57,6 +69,16 @@ In URL hint mode each visible URL is tagged with a label; type the label to open
 it in the configured launcher, or press *Escape* to cancel. The copy variant
 writes the chosen URL to the clipboard. Detection covers _scheme://_ URLs,
 _www._ addresses, and _mailto:_, _tel:_, _magnet:_, and _news:_ links.
+
+Tabs are off by default. With *enabled* set under *tabs*, a window can hold
+several tabs, each its own terminal with its own shell, scrollback, and title,
+and the tab bindings above are installed. Background tabs keep reading their
+shells, and the bar marks a tab that has produced output since it was last
+shown. By default the bar appears only once a second tab exists. Clicking a
+tab switches to it, middle-clicking closes it, and the wheel over the bar walks
+the tabs. Closing the last tab closes the window. In a window with a single
+tab the tab navigation chords reach the shell instead. See *tabs* in
+_beer.toml_(5).
 
 In Unicode codepoint-input mode, type the hexadecimal value of a codepoint (e.g.
 _2603_ for a snowman) and press *Return* or *Space* to insert it; *Escape*

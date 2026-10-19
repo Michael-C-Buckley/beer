@@ -10,6 +10,8 @@ use std::{
 use beer_window::{DecorationMode, WindowCtx, WindowId, WindowOptions};
 
 use super::{
+  ACTIVITY_MS,
+  ACTIVITY_TOKEN,
   ANIM_MS,
   ANIM_TOKEN,
   App,
@@ -153,15 +155,13 @@ impl App {
   pub(super) fn update_activity_timers(&mut self, ctx: &mut dyn WindowCtx) {
     let blinking = self.windows.iter().any(|window| {
       window
-        .session
-        .as_ref()
+        .session()
         .is_some_and(|session| session.term.grid().needs_blink())
     });
     sync_timer(ctx, &mut self.blink_armed, blinking, BLINK_TOKEN, BLINK_MS);
     let rapid = self.windows.iter().any(|window| {
       window
-        .session
-        .as_ref()
+        .session()
         .is_some_and(|session| session.term.grid().needs_rapid_blink())
     });
     sync_timer(
@@ -171,8 +171,8 @@ impl App {
       RAPID_BLINK_TOKEN,
       RAPID_BLINK_MS,
     );
-    let animating = self.windows.iter().any(|window| {
-      window
+    let animating = self.windows.iter().flat_map(|w| &w.tabs).any(|tab| {
+      tab
         .session
         .as_ref()
         .is_some_and(|session| session.term.is_animating())
@@ -184,6 +184,14 @@ impl App {
       self.anim_armed = false;
       ctx.cancel_timer(ANIM_TOKEN);
     }
+    let sampling = self.wants_activity();
+    sync_timer(
+      ctx,
+      &mut self.activity_armed,
+      sampling,
+      ACTIVITY_TOKEN,
+      ACTIVITY_MS,
+    );
   }
 
   pub(super) fn handle_global_timer(
@@ -203,15 +211,23 @@ impl App {
       ANIM_TOKEN => {
         self.anim_armed = false;
         for window in &mut self.windows {
-          if window
-            .session
-            .as_mut()
-            .is_some_and(|session| session.term.animation_tick(ANIM_MS))
-          {
+          let active = window.active;
+          let mut changed = false;
+          for (i, tab) in window.tabs.iter_mut().enumerate() {
+            if let Some(session) = tab.session.as_mut() {
+              changed |= session.term.animation_tick(ANIM_MS) && i == active;
+            }
+          }
+          if changed {
             window.snaps.clear();
             window.needs_draw = true;
           }
         }
+        self.update_activity_timers(ctx);
+      },
+      ACTIVITY_TOKEN => {
+        self.activity_armed = false;
+        self.sample_activity();
         self.update_activity_timers(ctx);
       },
       IPC_SWEEP_TOKEN => {
@@ -228,8 +244,7 @@ impl App {
     self.blink_on = !self.blink_on;
     for window in &mut self.windows {
       if window
-        .session
-        .as_ref()
+        .session()
         .is_some_and(|session| session.term.grid().needs_blink())
       {
         window.needs_draw = true;
@@ -242,8 +257,7 @@ impl App {
     self.rapid_on = !self.rapid_on;
     for window in &mut self.windows {
       if window
-        .session
-        .as_ref()
+        .session()
         .is_some_and(|session| session.term.grid().needs_rapid_blink())
       {
         window.needs_draw = true;
@@ -256,10 +270,15 @@ impl App {
     token: u64,
   ) -> Option<(usize, WindowTimer)> {
     for (idx, window) in self.windows.iter().enumerate() {
-      let kind = if window.flash_token == Some(token) {
-        WindowTimer::Flash
-      } else if window.sync_token == Some(token) {
-        WindowTimer::Sync
+      let flash = window
+        .tabs
+        .iter()
+        .position(|t| t.flash_token == Some(token));
+      let sync = window.tabs.iter().position(|t| t.sync_token == Some(token));
+      let kind = if let Some(tidx) = flash {
+        WindowTimer::Flash(tidx)
+      } else if let Some(tidx) = sync {
+        WindowTimer::Sync(tidx)
       } else if window.resize_token == Some(token) {
         WindowTimer::Resize
       } else if window.touch_token == Some(token) {
@@ -282,19 +301,20 @@ impl App {
     kind: WindowTimer,
   ) {
     match kind {
-      WindowTimer::Flash => {
+      WindowTimer::Flash(tidx) => {
         let window = &mut self.windows[idx];
-        window.flashing = false;
+        window.tabs[tidx].flashing = false;
+        window.tabs[tidx].flash_token = None;
         window.snaps.clear();
         window.needs_draw = true;
-        window.flash_token = None;
         ctx.cancel_timer(token);
       },
-      WindowTimer::Sync => {
-        if let Some(session) = self.windows[idx].session.as_mut() {
+      WindowTimer::Sync(tidx) => {
+        let tab = &mut self.windows[idx].tabs[tidx];
+        if let Some(session) = tab.session.as_mut() {
           session.term.grid_mut().set_sync(false);
         }
-        self.windows[idx].sync_token = None;
+        tab.sync_token = None;
         self.windows[idx].needs_draw = true;
         ctx.cancel_timer(token);
       },
@@ -311,11 +331,12 @@ impl App {
 
   fn start_touch_selection(&mut self, idx: usize) {
     self.windows[idx].touch_token = None;
-    let point = self.windows[idx].touch.as_ref().and_then(|touch| {
-      self.cell_at(&self.windows[idx], touch.x, touch.last_y)
-    });
+    let point = self.windows[idx]
+      .touch
+      .as_ref()
+      .and_then(|touch| self.cell_at(idx, touch.x, touch.last_y));
     if let Some((row, col)) = point
-      && let Some(session) = self.windows[idx].session.as_mut()
+      && let Some(session) = self.windows[idx].session_mut()
     {
       session.term.grid_mut().start_selection(row, col);
       if let Some(touch) = self.windows[idx].touch.as_mut() {
@@ -331,14 +352,15 @@ impl App {
       &new.key_bindings,
       &new.text_bindings,
       &new.mouse_bindings,
+      new.tabs.enabled,
     );
     if new.main.font != self.config.main.font
       || new.main.font_size != self.config.main.font_size
     {
       self.font_size = new.main.font_size;
     }
-    for window in &mut self.windows {
-      if let Some(session) = window.session.as_mut() {
+    for tab in self.windows.iter_mut().flat_map(|w| &mut w.tabs) {
+      if let Some(session) = tab.session.as_mut() {
         session.term.set_theme(Theme::from_config(&new.colors));
         let grid = session.term.grid_mut();
         grid.set_word_delimiters(new.main.word_delimiters.clone());
@@ -355,6 +377,7 @@ impl App {
     self.renderers.clear();
     for idx in 0..self.windows.len() {
       self.windows[idx].snaps.clear();
+      self.windows[idx].bar_snaps.clear();
       self.resize_grid(idx);
       self.windows[idx].needs_draw = true;
     }

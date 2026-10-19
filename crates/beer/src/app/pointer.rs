@@ -59,7 +59,18 @@ impl App {
       PointerEvent::Motion { x, y } => {
         self.windows[idx].pointer_pos = (x, y);
         self.reveal_pointer(ctx, idx);
+        let win = &self.windows[idx];
+        if win.pressed_button.is_none()
+          && !win.selecting
+          && self.on_tab_bar(idx, x, y)
+        {
+          self.update_hover(ctx, idx);
+          return;
+        }
         if self.try_report_motion(idx) {
+          if self.windows[idx].bar_hovered {
+            self.update_hover(ctx, idx);
+          }
           return;
         }
         if !self.windows[idx].selecting {
@@ -69,6 +80,12 @@ impl App {
       },
       PointerEvent::Press { x, y, button, .. } => {
         self.windows[idx].pointer_pos = (x, y);
+        if self.on_tab_bar(idx, x, y) {
+          self.windows[idx].press_cell = None;
+          self.windows[idx].bar_pressed = Some(button);
+          self.tab_bar_press(ctx, idx, (x, y), button);
+          return;
+        }
         if let Some(code) = button_code(button)
           && self.try_report_button(idx, code, true)
         {
@@ -82,13 +99,17 @@ impl App {
           return;
         }
         if button == PointerButton::Left {
-          let cell = self.cell_at(&self.windows[idx], x, y);
+          let cell = self.cell_at(idx, x, y);
           self.windows[idx].press_cell = cell;
           self.pointer_press(idx);
         }
       },
       PointerEvent::Release { x, y, button } => {
         self.windows[idx].pointer_pos = (x, y);
+        if self.windows[idx].bar_pressed == Some(button) {
+          self.windows[idx].bar_pressed = None;
+          return;
+        }
         if let Some(code) = button_code(button)
           && self.try_report_button(idx, code, false)
         {
@@ -102,8 +123,20 @@ impl App {
           self.pointer_release(ctx, idx);
         }
       },
-      PointerEvent::Axis { scroll, .. } => {
+      PointerEvent::Axis { x, y, scroll } => {
         if scroll.dy == 0.0 {
+          return;
+        }
+        if self.on_tab_bar(idx, x, y) {
+          let win = &mut self.windows[idx];
+          if !scroll.discrete {
+            win.bar_scroll += scroll.dy;
+            if win.bar_scroll.abs() < 3.0 * cell_h {
+              return;
+            }
+          }
+          win.bar_scroll = 0.0;
+          self.step_tab(ctx, idx, if scroll.dy < 0.0 { -1 } else { 1 });
           return;
         }
         let mult = self.config.mouse.scroll_multiplier.max(0.0);
@@ -124,8 +157,7 @@ impl App {
           return;
         }
         let alt = self.windows[idx]
-          .session
-          .as_ref()
+          .session()
           .is_some_and(|s| s.term.grid().alt_active());
         if alt && self.config.mouse.alternate_scroll {
           self.alternate_scroll(idx, up, lines.clamp(1, 8));
@@ -142,7 +174,7 @@ impl App {
   )]
   fn pointer_press(&mut self, idx: usize) {
     let (px, py) = self.windows[idx].pointer_pos;
-    let Some((row, col)) = self.cell_at(&self.windows[idx], px, py) else {
+    let Some((row, col)) = self.cell_at(idx, px, py) else {
       return;
     };
     let count = match self.windows[idx].last_click {
@@ -157,8 +189,7 @@ impl App {
     };
     self.windows[idx].last_click = Some((Instant::now(), row, col, count));
     let ctrl = self.modifiers.ctrl;
-    let win = &mut self.windows[idx];
-    let Some(session) = win.session.as_mut() else {
+    let Some(session) = self.windows[idx].session_mut() else {
       return;
     };
     let grid = session.term.grid_mut();
@@ -168,6 +199,7 @@ impl App {
       _ if ctrl => grid.start_block_selection(row, col),
       _ => grid.start_selection(row, col),
     }
+    let win = &mut self.windows[idx];
     win.selecting = true;
     win.needs_draw = true;
   }
@@ -177,9 +209,9 @@ impl App {
       return;
     }
     let (px, py) = self.windows[idx].pointer_pos;
-    let cell = self.cell_at(&self.windows[idx], px, py);
+    let cell = self.cell_at(idx, px, py);
     if let Some((row, col)) = cell
-      && let Some(session) = self.windows[idx].session.as_mut()
+      && let Some(session) = self.windows[idx].session_mut()
     {
       session.term.grid_mut().extend_selection(row, col);
       self.windows[idx].needs_draw = true;
@@ -214,7 +246,7 @@ impl App {
       return;
     }
     let dir = self.windows[idx].autoscroll;
-    if let Some(session) = self.windows[idx].session.as_mut() {
+    if let Some(session) = self.windows[idx].session_mut() {
       session.term.scroll_view(dir);
     }
     let height = self.windows[idx].height;
@@ -224,9 +256,9 @@ impl App {
       f64::from(height) - 1.0
     };
     let px = self.windows[idx].pointer_pos.0;
-    let cell = self.cell_at(&self.windows[idx], px, edge_y);
+    let cell = self.cell_at(idx, px, edge_y);
     if let Some((row, col)) = cell
-      && let Some(session) = self.windows[idx].session.as_mut()
+      && let Some(session) = self.windows[idx].session_mut()
     {
       session.term.grid_mut().extend_selection(row, col);
     }
@@ -250,8 +282,7 @@ impl App {
 
   fn mouse_reporting(&self, idx: usize) -> bool {
     self.windows[idx]
-      .session
-      .as_ref()
+      .session()
       .is_some_and(|s| s.term.grid().mouse_protocol() != MouseProtocol::Off)
       && !self.modifiers.shift
   }
@@ -263,12 +294,10 @@ impl App {
   )]
   fn report_screen_cell(&self, idx: usize) -> Option<(usize, usize)> {
     let w = &self.windows[idx];
-    let session = w.session.as_ref()?;
+    let session = w.session()?;
     let m = w.metrics;
-    let (pad_x, pad_y) = (
-      f64::from(self.to_phys(w, self.config.main.pad_x)),
-      f64::from(self.to_phys(w, self.config.main.pad_y)),
-    );
+    let (pad_x, pad_y) = self.grid_origin(idx);
+    let (pad_x, pad_y) = (f64::from(pad_x), f64::from(pad_y));
     let (ppx, ppy) = (
       self.to_phys_f(w, w.pointer_pos.0),
       self.to_phys_f(w, w.pointer_pos.1),
@@ -290,11 +319,9 @@ impl App {
   )]
   fn report_screen_pixel(&self, idx: usize) -> Option<(usize, usize)> {
     let w = &self.windows[idx];
-    w.session.as_ref()?;
-    let (pad_x, pad_y) = (
-      f64::from(self.to_phys(w, self.config.main.pad_x)),
-      f64::from(self.to_phys(w, self.config.main.pad_y)),
-    );
+    w.session()?;
+    let (pad_x, pad_y) = self.grid_origin(idx);
+    let (pad_x, pad_y) = (f64::from(pad_x), f64::from(pad_y));
     let x = (self.to_phys_f(w, w.pointer_pos.0) - pad_x).max(0.0) as usize;
     let y = (self.to_phys_f(w, w.pointer_pos.1) - pad_y).max(0.0) as usize;
     Some((x, y))
@@ -316,7 +343,7 @@ impl App {
   }
 
   fn try_report_button(&mut self, idx: usize, code: u8, pressed: bool) -> bool {
-    let Some((proto, enc)) = self.windows[idx].session.as_ref().map(|s| {
+    let Some((proto, enc)) = self.windows[idx].session().map(|s| {
       (
         s.term.grid().mouse_protocol(),
         s.term.grid().mouse_encoding(),
@@ -340,7 +367,7 @@ impl App {
   }
 
   fn try_report_motion(&mut self, idx: usize) -> bool {
-    let Some((proto, enc)) = self.windows[idx].session.as_ref().map(|s| {
+    let Some((proto, enc)) = self.windows[idx].session().map(|s| {
       (
         s.term.grid().mouse_protocol(),
         s.term.grid().mouse_encoding(),
@@ -372,8 +399,7 @@ impl App {
 
   pub(super) fn report_focus(&mut self, idx: usize, focused: bool) {
     if self.windows[idx]
-      .session
-      .as_ref()
+      .session()
       .is_some_and(|s| s.term.grid().focus_events())
     {
       self.write_to_pty(idx, if focused { b"\x1b[I" } else { b"\x1b[O" });
@@ -382,13 +408,8 @@ impl App {
 
   fn link_under_pointer(&self, idx: usize) -> Option<NonZeroU16> {
     let (px, py) = self.windows[idx].pointer_pos;
-    let (row, col) = self.cell_at(&self.windows[idx], px, py)?;
-    self.windows[idx]
-      .session
-      .as_ref()?
-      .term
-      .grid()
-      .link_at(row, col)
+    let (row, col) = self.cell_at(idx, px, py)?;
+    self.windows[idx].session()?.term.grid().link_at(row, col)
   }
 
   /// Hide the pointer while the user types, like `foot`. Restored on the next
@@ -409,8 +430,18 @@ impl App {
   }
 
   fn update_hover(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
-    let link = self.link_under_pointer(idx);
     let id = self.windows[idx].id;
+    let (hx, hy) = self.windows[idx].pointer_pos;
+    self.windows[idx].bar_hovered = self.on_tab_bar(idx, hx, hy);
+    if self.windows[idx].bar_hovered {
+      if self.windows[idx].hovered_link.take().is_some() {
+        self.windows[idx].snaps.clear();
+        self.windows[idx].needs_draw = true;
+      }
+      ctx.set_cursor(id, CursorIcon::Default);
+      return;
+    }
+    let link = self.link_under_pointer(idx);
     if link != self.windows[idx].hovered_link {
       self.windows[idx].hovered_link = link;
       self.windows[idx].snaps.clear();
@@ -431,13 +462,13 @@ impl App {
 
   fn maybe_open_clicked_link(&self, idx: usize) {
     let (px, py) = self.windows[idx].pointer_pos;
-    let Some((row, col)) = self.cell_at(&self.windows[idx], px, py) else {
+    let Some((row, col)) = self.cell_at(idx, px, py) else {
       return;
     };
     if self.windows[idx].press_cell != Some((row, col)) {
       return;
     }
-    let uri = self.windows[idx].session.as_ref().and_then(|s| {
+    let uri = self.windows[idx].session().and_then(|s| {
       s.term
         .grid()
         .link_at(row, col)
@@ -475,6 +506,10 @@ impl App {
     y: f64,
   ) {
     if self.windows[idx].touch.is_some() {
+      return;
+    }
+    if self.on_tab_bar(idx, x, y) {
+      self.tab_bar_press(ctx, idx, (x, y), PointerButton::Left);
       return;
     }
     let token = self.alloc_token();
@@ -540,7 +575,7 @@ impl App {
     let lines = (touch.acc / cell_h) as isize;
     if lines != 0 {
       touch.acc = (lines as f64).mul_add(-cell_h, touch.acc);
-      if let Some(session) = self.windows[idx].session.as_mut() {
+      if let Some(session) = self.windows[idx].session_mut() {
         session.term.scroll_view(lines);
         self.windows[idx].needs_draw = true;
       }
@@ -549,8 +584,8 @@ impl App {
   }
 
   fn extend_touch_selection(&mut self, idx: usize, x: f64, y: f64) {
-    if let Some((row, col)) = self.cell_at(&self.windows[idx], x, y)
-      && let Some(session) = self.windows[idx].session.as_mut()
+    if let Some((row, col)) = self.cell_at(idx, x, y)
+      && let Some(session) = self.windows[idx].session_mut()
     {
       session.term.grid_mut().extend_selection(row, col);
       self.windows[idx].needs_draw = true;

@@ -47,6 +47,11 @@
 # foreground               = "#c5c8c6"
 # match-background         = "#ffd700"
 # match-current-background = "#ff8c00"
+# tab-active-background    = "#768298"
+# tab-active-foreground    = "#ffffff"
+# tab-background           = "#1c1c1c"
+# tab-foreground           = "#b0b0b0"
+# tab-unread               = "#fabd2f"
 # regular                  = [ "#282828", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984" ]
 # selection-background     = "#44475a"
 # selection-foreground     = "#181818"
@@ -54,6 +59,29 @@
 # [cursor]
 # blink = false
 # style = "block" # block | beam (bar) | underline
+
+# Several terminals per window. Lengths are logical pixels and scale with the
+# output. `height` and `tab-width` size the tab, and the strip adds `margin` on
+# each side.
+# [tabs]
+# enabled          = false     # off hides the bar and the default tab bindings
+# hide-when-single = true      # keep it hidden until a window holds two tabs
+# position         = "bottom"  # top | bottom | left | right
+# style            = "pill"    # square | rounded | pill | underline
+# layout           = "fill"    # fill (share the bar) | floating (fixed tab-width)
+# height           = 26        # tab height (the strip adds margin each side)
+# tab-width        = 180       # tab length along a bar, or tab width down a side
+# tab-padding      = 10        # gap between tabs
+# label-padding    = 15        # gap from a tab's edge to its label
+# margin           = 8         # gap from the bar's edges to the tabs, both axes
+# corner-radius    = 20        # rounding for style = "rounded"
+# unread-indicator = "●"       # marker for unseen output and, with status, activity
+# status           = true      # mark tabs busy/done/failed (OSC 133 + foreground job)
+# inherit-cwd      = true      # new tabs open in the active tab's directory (OSC 7)
+# default-title    = "beer"    # label for a tab whose terminal set no title
+# number-labels    = true      # prefix each label with its 1-based index
+# confirm-close    = true      # ask before closing a tab with a running job
+# cycle            = true      # next/prev wrap around at the ends
 
 # [scrollback]
 # lines = 10000 # history retained on the main screen
@@ -84,12 +112,15 @@
 # Chord -> action, merged over the built-in defaults. "none" unbinds a chord.
 # Actions: copy, paste, paste-primary, scrollback-up, scrollback-down,
 # scrollback-top, scrollback-bottom, search, font-increase, font-decrease,
-# font-reset, fullscreen, new-window, jump-prompt-up, jump-prompt-down,
-# pipe-command-output, pipe-visible, pipe-scrollback, url-mode, url-copy,
-# unicode-input.
+# font-reset, fullscreen, new-window, new-tab, close-tab, tab-next, tab-prev,
+# tab-move-left, tab-move-right, tab-1 .. tab-9, tab-last, jump-prompt-up,
+# jump-prompt-down, pipe-command-output, pipe-visible, pipe-scrollback,
+# url-mode, url-copy, unicode-input.
 # [key-bindings]
-# "Ctrl+Shift+C" = "copy"
-# "Ctrl+Shift+V" = "paste"
+# "Ctrl+Shift+C"   = "copy"
+# "Ctrl+Shift+V"   = "paste"
+# "Ctrl+Tab"       = "tab-next"
+# "Ctrl+Shift+Tab" = "tab-prev"
 
 # Mouse chord -> action.
 # Buttons: Left, Middle, Right (Left drag is built in).
