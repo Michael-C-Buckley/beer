@@ -448,3 +448,10 @@ fn alt_screen_preserves_primary() {
   feed(&mut t, b"\x1b[?1049l");
   assert_eq!(t.grid().row_text(0), "main");
 }
+
+#[test]
+fn graphics_without_id_gets_no_response() {
+  let mut t = Term::new(20, 2);
+  feed(&mut t, b"\x1b_Gf=100;!!!!\x1b\\");
+  assert!(t.take_response().is_empty());
+}

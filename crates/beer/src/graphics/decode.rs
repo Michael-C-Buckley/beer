@@ -306,9 +306,11 @@ pub(super) fn is_safe_temp(path: &str) -> bool {
 }
 
 /// Build a success response (`ESC _G <id keys> ; OK ESC \`), unless suppressed
-/// by the quiet level (`q>=1` mutes success).
+/// by the quiet level (`q>=1` mutes success). Like kitty, a command with
+/// neither `i` nor `I` never gets one because there is nothing to correlate it
+/// by.
 pub(super) fn respond(cmd: &GraphicsCommand, msg: &str) -> Outcome {
-  if cmd.quiet >= 1 {
+  if cmd.quiet >= 1 || unaddressed(cmd) {
     return Outcome::default();
   }
   Outcome {
@@ -319,13 +321,17 @@ pub(super) fn respond(cmd: &GraphicsCommand, msg: &str) -> Outcome {
 
 /// Build an error response unless fully quiet (`q>=2`).
 pub(super) fn respond_error(cmd: &GraphicsCommand, msg: &str) -> Outcome {
-  if cmd.quiet >= 2 {
+  if cmd.quiet >= 2 || unaddressed(cmd) {
     return Outcome::default();
   }
   Outcome {
     response: Some(build_response(cmd, msg)),
     grid_op:  None,
   }
+}
+
+const fn unaddressed(cmd: &GraphicsCommand) -> bool {
+  cmd.id == 0 && cmd.number == 0
 }
 
 pub(super) fn build_response(cmd: &GraphicsCommand, msg: &str) -> Vec<u8> {
