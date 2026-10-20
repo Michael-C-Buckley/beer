@@ -6,7 +6,7 @@
 //! names a Wayland type.
 
 use std::{
-  collections::{HashMap, HashSet},
+  collections::{HashMap, HashSet, VecDeque},
   fs,
   io::{self, ErrorKind},
   mem,
@@ -256,6 +256,8 @@ struct WinState {
   fullscreen:       bool,
   /// Per-buffer damage snapshots, keyed by the backend's buffer id.
   snaps:            HashMap<u64, Vec<RowSnap>>,
+  /// Recent presents, oldest first, as (buffer id, damaged rows).
+  presented:        VecDeque<(u64, Vec<u32>)>,
   /// The tab bar each buffer was last painted with, alongside `snaps`.
   bar_snaps:        HashMap<u64, (BarLayout, Vec<TabLabel>, usize)>,
   /// Source tokens (into the backend loop) owned by this window.
@@ -314,6 +316,7 @@ impl WinState {
       focused: false,
       fullscreen: false,
       snaps: HashMap::new(),
+      presented: VecDeque::new(),
       bar_snaps: HashMap::new(),
       autoscroll_token: None,
       resize_token: None,

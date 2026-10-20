@@ -1,18 +1,17 @@
 //! Frame damage tracking and presentation.
 
-use std::mem;
+use std::{collections::VecDeque, mem};
 
 use beer_window::WindowCtx;
 
 use super::{App, SYNC_TIMEOUT_MS, row_matches, row_snap, status_bar_text};
 
+/// Presents remembered for damage, above the backend's buffer count.
+const PRESENT_HISTORY: usize = 4;
+
 impl App {
   /// Repaint window `idx` if its displayed state changed: diff rows against the
   /// acquired buffer's snapshot, render the dirty ones, present.
-  #[expect(
-    clippy::cast_possible_truncation,
-    reason = "row indices are bounded by the grid height"
-  )]
   pub(super) fn paint(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
     let id = self.windows[idx].id;
     if self.windows[idx].session().is_none() {
@@ -102,7 +101,8 @@ impl App {
           )
       })
       .collect();
-    if dirty.is_empty() && labels.is_none() {
+    let damage = damage_since(&win.presented, buf_id, &dirty, rows);
+    if damage.is_empty() && labels.is_none() {
       return;
     }
 
@@ -178,7 +178,55 @@ impl App {
       self.windows[idx].bar_snaps.insert(buf_id, painted);
     }
 
-    let dirty_u32: Vec<u32> = dirty.iter().map(|&y| y as u32).collect();
-    ctx.present(id, buf_id, &dirty_u32, m.height, pad_y, full);
+    ctx.present(id, buf_id, &damage, m.height, pad_y, full);
+    let presented = &mut self.windows[idx].presented;
+    if presented.len() == PRESENT_HISTORY {
+      presented.pop_front();
+    }
+    presented.push_back((buf_id, damage));
+  }
+}
+
+/// The `dirty` rows of `buf_id` plus every row presented since it was last
+/// shown, or all rows if that is unknown.
+fn damage_since(
+  presented: &VecDeque<(u64, Vec<u32>)>,
+  buf_id: u64,
+  dirty: &[usize],
+  rows: usize,
+) -> Vec<u32> {
+  let mut mask = vec![false; rows];
+  match presented.iter().rposition(|&(b, _)| b == buf_id) {
+    Some(i) => {
+      for &y in presented.range(i + 1..).flat_map(|(_, d)| d) {
+        if let Some(m) = mask.get_mut(y as usize) {
+          *m = true;
+        }
+      }
+    },
+    None => mask.fill(true),
+  }
+  for &y in dirty {
+    mask[y] = true;
+  }
+  (0..)
+    .zip(mask)
+    .filter_map(|(y, m)| m.then_some(y))
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::VecDeque;
+
+  use super::damage_since;
+
+  #[test]
+  fn damage_covers_presents_since_buffer_was_shown() {
+    let presented = VecDeque::from([(1, vec![0]), (2, vec![1]), (3, vec![3])]);
+    assert_eq!(damage_since(&presented, 2, &[0], 5), [0, 3]);
+    assert_eq!(damage_since(&presented, 1, &[], 5), [1, 3]);
+    assert_eq!(damage_since(&presented, 3, &[4], 5), [4]);
+    assert_eq!(damage_since(&presented, 9, &[], 3), [0, 1, 2]);
   }
 }
