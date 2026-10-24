@@ -446,6 +446,7 @@ fn scrollback_rows_drop_trailing_padding() {
   g.resize(200, 2);
   g.resize(80, 2);
   assert_eq!(g.scrollback[0].cells.len(), 3);
+  assert!(g.lines.iter().all(|l| l.cells.len() == 80));
   assert_eq!(g.scrollback_text(), "one\ntwo\nthree");
 }
 

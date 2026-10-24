@@ -51,7 +51,9 @@ impl Grid {
   /// paragraphs and repositioning the cursor onto its character.
   fn reflow_resize(&mut self, cols: usize, rows: usize) {
     let cursor_abs = self.scrollback.len() + self.cursor.y;
-    let total = self.scrollback.len() + self.lines.len();
+    let old = mem::take(&mut self.scrollback)
+      .into_iter()
+      .chain(mem::take(&mut self.lines));
 
     // 1. Rejoin soft-wrapped rows into logical lines. Track which logical line
     //    the cursor falls in and its offset within that line.
@@ -61,21 +63,18 @@ impl Grid {
     let mut acc_mark: Option<PromptKind> = None;
     let mut cur_logical = 0usize;
     let mut cur_off = 0usize;
-    for abs in 0..total {
+    for (abs, line) in old.enumerate() {
       if abs == cursor_abs {
         cur_logical = logicals.len();
         cur_off = acc.len() + self.cursor.x;
       }
-      let line = if abs < self.scrollback.len() {
-        &self.scrollback[abs]
-      } else {
-        &self.lines[abs - self.scrollback.len()]
-      };
       // The mark on the first physical row of a logical line carries over.
       if acc.is_empty() {
         acc_mark = line.prompt;
+        acc = line.cells;
+      } else {
+        acc.extend(line.cells);
       }
-      acc.extend_from_slice(&line.cells);
       if !line.wrapped {
         logicals.push(mem::take(&mut acc));
         logical_marks.push(acc_mark.take());
@@ -111,8 +110,7 @@ impl Grid {
       for ci in 0..chunks {
         let start = ci * cols;
         let end = (start + cols).min(logical.len());
-        let mut cells = logical.get(start..end).unwrap_or(&[]).to_vec();
-        cells.resize(cols, Cell::default());
+        let cells = logical.get(start..end).unwrap_or(&[]).to_vec();
         new_lines.push(Line {
           cells,
           wrapped: ci + 1 < chunks,
@@ -130,9 +128,11 @@ impl Grid {
 
     // 3. The last `rows` lines are the live screen; the rest is scrollback.
     let live_start = new_lines.len().saturating_sub(rows);
-    let mut scrollback: VecDeque<Line> =
-      new_lines.drain(0..live_start).map(Line::trimmed).collect();
-    let mut live = new_lines;
+    let mut live = new_lines.split_off(live_start);
+    for line in &mut live {
+      line.cells.resize(cols, Cell::default());
+    }
+    let mut scrollback = VecDeque::from(new_lines);
     while live.len() < rows {
       live.push(Line::blank(cols));
     }
