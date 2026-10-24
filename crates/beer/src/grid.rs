@@ -192,6 +192,22 @@ impl Line {
       prompt:  None,
     }
   }
+
+  /// Drop a hard-broken row's trailing default cells before it enters
+  /// scrollback, where padding to the full width would otherwise dominate
+  /// memory.
+  fn trimmed(mut self) -> Self {
+    if !self.wrapped {
+      let len = self
+        .cells
+        .iter()
+        .rposition(|c| *c != Cell::default())
+        .map_or(0, |p| p + 1);
+      self.cells.truncate(len);
+      self.cells.shrink_to_fit();
+    }
+    self
+  }
 }
 
 /// A point in the combined scrollback+live coordinate space: `row` indexes

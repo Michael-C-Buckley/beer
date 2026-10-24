@@ -70,7 +70,7 @@ impl Grid {
 
   /// Select the whole line at an absolute row.
   pub fn select_line(&mut self, row: usize) {
-    let last = self.abs_row(row).len().saturating_sub(1);
+    let last = self.abs_row(row).len().max(self.cols).saturating_sub(1);
     self.selection = Some((Point { row, col: 0 }, Point { row, col: last }));
     self.selection_block = false;
   }
@@ -132,7 +132,7 @@ impl Grid {
     let hi = if row == end.row {
       end.col
     } else {
-      self.abs_row(row).len().saturating_sub(1)
+      self.abs_row(row).len().max(self.cols).saturating_sub(1)
     };
     Some((lo, hi))
   }

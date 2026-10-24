@@ -433,6 +433,23 @@ fn reflow_preserves_hard_breaks() {
 }
 
 #[test]
+fn scrollback_rows_drop_trailing_padding() {
+  let mut g = Grid::new(80, 2);
+  for word in ["one", "two", "three"] {
+    for c in word.chars() {
+      g.print(c);
+    }
+    g.carriage_return();
+    g.line_feed();
+  }
+  assert_eq!(g.scrollback[0].cells.len(), 3);
+  g.resize(200, 2);
+  g.resize(80, 2);
+  assert_eq!(g.scrollback[0].cells.len(), 3);
+  assert_eq!(g.scrollback_text(), "one\ntwo\nthree");
+}
+
+#[test]
 fn scroll_region_limits_line_feed() {
   let mut g = Grid::new(4, 4);
   g.set_scroll_region(1, 2);

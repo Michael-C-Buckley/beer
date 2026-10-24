@@ -256,7 +256,7 @@ impl Grid {
     if self.top == 0 && full_width && self.alt_saved.is_none() {
       for y in 0..n {
         let line = mem::replace(&mut self.lines[y], Line::blank(self.cols));
-        self.scrollback.push_back(line);
+        self.scrollback.push_back(line.trimmed());
       }
       let mut evicted = 0;
       while self.scrollback.len() > self.scrollback_cap {

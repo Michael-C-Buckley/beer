@@ -7,6 +7,7 @@
 
 use std::{
   collections::{HashMap, HashSet},
+  iter,
   mem,
   num::NonZeroU16,
 };
@@ -230,8 +231,8 @@ impl Renderer {
       theme.alpha,
     );
 
-    // Rows come through the scrollback viewport and may be shorter than
-    // `cols` after a resize, so clamp with `take`.
+    // Rows come through the scrollback viewport and may be shorter or longer
+    // than `cols`, so pad with blanks for highlights and clamp with `take`.
     let abs = grid.view_to_abs(y);
     let cells = grid.view_row(y);
     let search = grid.search_spans_on(abs);
@@ -250,7 +251,13 @@ impl Renderer {
         None => cell_colors(cell, theme).1,
       }
     };
-    for (x, cell) in cells.iter().take(cols).enumerate() {
+    let blank = Cell::default();
+    for (x, cell) in cells
+      .iter()
+      .chain(iter::repeat(&blank))
+      .take(cols)
+      .enumerate()
+    {
       let bg = bg_at(x, cell);
       if bg != theme.bg {
         canvas.fill_rect(

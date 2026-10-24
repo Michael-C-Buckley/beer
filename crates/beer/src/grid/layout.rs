@@ -131,7 +131,7 @@ impl Grid {
     // 3. The last `rows` lines are the live screen; the rest is scrollback.
     let live_start = new_lines.len().saturating_sub(rows);
     let mut scrollback: VecDeque<Line> =
-      new_lines.drain(0..live_start).collect();
+      new_lines.drain(0..live_start).map(Line::trimmed).collect();
     let mut live = new_lines;
     while live.len() < rows {
       live.push(Line::blank(cols));
