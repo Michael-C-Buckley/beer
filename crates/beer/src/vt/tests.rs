@@ -238,14 +238,24 @@ fn osc_palette_and_dynamic_colors() {
   // Set palette index 1 and foreground via OSC, then query them back.
   feed(&mut t, b"\x1b]4;1;#ff0000\x1b\\");
   assert_eq!(t.theme().palette[1], Rgb(0xFF, 0, 0));
+  assert!(t.take_theme_changed());
   feed(&mut t, b"\x1b]10;rgb:00/80/ff\x1b\\");
   assert_eq!(t.theme().fg, Rgb(0, 0x80, 0xFF));
+  assert!(t.take_theme_changed());
+  feed(&mut t, b"\x1b]11;#808080\x1b\\");
+  assert_eq!(t.theme().bg, Rgb(0x80, 0x80, 0x80));
+  assert!(t.take_theme_changed());
   feed(&mut t, b"\x1b]11;?\x07");
   let resp = t.take_response();
   assert!(resp.starts_with(b"\x1b]11;rgb:"));
-  // Reset returns the palette entry to its default.
+  assert!(
+    !t.take_theme_changed(),
+    "queries must not invalidate the theme"
+  );
+  // Reset returns the palette entry to its default and invalidates the view.
   feed(&mut t, b"\x1b]104;1\x1b\\");
   assert_ne!(t.theme().palette[1], Rgb(0xFF, 0, 0));
+  assert!(t.take_theme_changed());
 }
 
 #[test]

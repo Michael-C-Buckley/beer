@@ -359,10 +359,12 @@ impl Perform for Term {
       Some(&n) if n == b"104" => {
         if params.len() <= 1 {
           self.theme.reset_palette();
+          self.mark_theme_changed();
         } else {
           for p in &params[1..] {
             if let Some(i) = parse_index(p) {
               self.theme.reset_palette_index(i);
+              self.mark_theme_changed();
             }
           }
         }
@@ -374,8 +376,14 @@ impl Perform for Term {
       Some(&n) if n == b"11" => {
         self.osc_dynamic_color(Dynamic::Bg, params.get(1), bell);
       },
-      Some(&n) if n == b"110" => self.theme.reset_fg(),
-      Some(&n) if n == b"111" => self.theme.reset_bg(),
+      Some(&n) if n == b"110" => {
+        self.theme.reset_fg();
+        self.mark_theme_changed();
+      },
+      Some(&n) if n == b"111" => {
+        self.theme.reset_bg();
+        self.mark_theme_changed();
+      },
       // OSC 17/19: selection (highlight) background / foreground.
       Some(&n) if n == b"17" => {
         self.osc_dynamic_color(Dynamic::SelBg, params.get(1), bell);

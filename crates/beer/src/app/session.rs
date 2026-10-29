@@ -212,10 +212,10 @@ impl App {
   }
 
   /// After feeding parsed output: send replies, sync title, apply OSC 52 /
-  /// notifications / bell, request a repaint.
+  /// notifications / theme changes / bell, request a repaint.
   fn after_feed(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
     let id = self.windows[idx].id;
-    let (rang, ops, notes) = {
+    let (rang, ops, notes, theme_changed) = {
       let win = &mut self.windows[idx];
       let Some(session) = win.session.as_mut() else {
         return;
@@ -247,8 +247,12 @@ impl App {
         session.term.take_bell(),
         session.term.take_clipboard_ops(),
         session.term.take_notifications(),
+        session.term.take_theme_changed(),
       )
     };
+    if theme_changed {
+      self.windows[idx].snaps.clear();
+    }
     if !ops.is_empty() {
       self.handle_clipboard_ops(ctx, idx, ops);
     }

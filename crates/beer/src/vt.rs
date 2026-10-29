@@ -101,6 +101,9 @@ pub struct Term {
   clipboard_ops:         Vec<ClipboardOp>,
   /// The active colour scheme (seeded from config, mutated by OSC escapes).
   theme:                 Theme,
+  /// Set when an OSC colour escape changes the rendered theme; cleared by the
+  /// front-end after it invalidates cached pixels.
+  theme_changed:         bool,
   /// Set when the child rings the bell (`BEL`); cleared by the front-end.
   bell:                  bool,
   /// Working directory reported by the shell via OSC 7, for new windows.
@@ -164,6 +167,7 @@ impl Term {
       decrqss:               None,
       clipboard_ops:         Vec::new(),
       theme:                 Theme::default(),
+      theme_changed:         false,
       bell:                  false,
       cwd:                   None,
       notifications:         Vec::new(),
@@ -415,6 +419,14 @@ impl Term {
   /// Drain the OSC 52 clipboard requests accumulated since the last call.
   pub fn take_clipboard_ops(&mut self) -> Vec<ClipboardOp> {
     std::mem::take(&mut self.clipboard_ops)
+  }
+  /// Take and clear the theme-change notification raised by OSC colour escapes.
+  pub fn take_theme_changed(&mut self) -> bool {
+    std::mem::take(&mut self.theme_changed)
+  }
+
+  fn mark_theme_changed(&mut self) {
+    self.theme_changed = true;
   }
 
   pub const fn theme(&self) -> &Theme {
@@ -700,6 +712,7 @@ impl Term {
         self.reply_color(&format!("4;{idx}"), rgb, bell);
       } else if let Some(rgb) = parse_spec(spec) {
         self.theme.set_palette(idx, rgb);
+        self.mark_theme_changed();
       }
     }
   }
@@ -733,6 +746,7 @@ impl Term {
         Dynamic::SelBg => self.theme.selection_bg = rgb,
         Dynamic::SelFg => self.theme.selection_fg = Some(rgb),
       }
+      self.mark_theme_changed();
     }
   }
 
