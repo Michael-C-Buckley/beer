@@ -15,6 +15,7 @@ use beer_window::{
 
 use super::{
   App,
+  ConfirmClose,
   IPC_LISTEN_TOKEN,
   RESIZE_REFLOW_MS,
   WindowLaunch,
@@ -71,6 +72,7 @@ impl WindowApp for App {
     // new ids; drop the snapshots keyed by the old ids so they cannot linger.
     if (width, height) != (self.windows[idx].width, self.windows[idx].height) {
       self.windows[idx].snaps.clear();
+      self.windows[idx].bar_snaps.clear();
     }
     self.windows[idx].width = width;
     self.windows[idx].height = height;
@@ -78,8 +80,21 @@ impl WindowApp for App {
     if activated {
       self.focused = idx;
     }
-    if self.windows[idx].session.is_none() {
-      self.spawn_session(ctx, idx);
+    let unspawned: Vec<usize> = self.windows[idx]
+      .tabs
+      .iter()
+      .enumerate()
+      .filter(|(_, t)| t.session.is_none())
+      .map(|(i, _)| i)
+      .collect();
+    if !unspawned.is_empty() {
+      // In reverse, so a failed spawn dropping its tab leaves the rest valid.
+      for tidx in unspawned.into_iter().rev() {
+        self.spawn_session(ctx, idx, tidx);
+        if self.win_index(id).is_none() {
+          break;
+        }
+      }
     } else if resizing {
       // Some compositors never send a final configure without RESIZING. Reflow
       // after a quiet interval, or immediately when one does arrive.
@@ -129,12 +144,13 @@ impl WindowApp for App {
   fn on_close(&mut self, ctx: &mut dyn WindowCtx, id: WindowId) {
     if let Some(idx) = self.win_index(id)
       && self.config.main.confirm_close
-      && self.windows[idx]
-        .session
-        .as_ref()
-        .is_some_and(|s| s.pty.has_foreground_job())
+      && self.windows[idx].tabs.iter().any(|t| {
+        t.session
+          .as_ref()
+          .is_some_and(|s| s.pty.has_foreground_job())
+      })
     {
-      self.windows[idx].confirm_close = true;
+      self.windows[idx].tab_mut().confirm_close = Some(ConfirmClose::Window);
       self.windows[idx].needs_draw = true;
       self.flush_redraw(ctx);
       return;
@@ -178,19 +194,24 @@ impl WindowApp for App {
     match event {
       ImeEvent::Enable => self.ime_set_cursor(ctx, idx),
       ImeEvent::Disable => {
-        let win = &mut self.windows[idx];
-        win.preedit.clear();
-        win.ime_preedit_pending.clear();
-        win.ime_commit_pending.clear();
-        win.ime_delete_pending = (0, 0);
-        win.needs_draw = true;
+        let tab = self.windows[idx].tab_mut();
+        tab.preedit.clear();
+        tab.ime_preedit_pending.clear();
+        tab.ime_commit_pending.clear();
+        tab.ime_delete_pending = (0, 0);
+        self.windows[idx].needs_draw = true;
       },
-      ImeEvent::Preedit(text) => self.windows[idx].ime_preedit_pending = text,
+      ImeEvent::Preedit(text) => {
+        self.windows[idx].tab_mut().ime_preedit_pending = text;
+      },
       ImeEvent::Commit(text) => {
-        self.windows[idx].ime_commit_pending.push_str(&text);
+        self.windows[idx]
+          .tab_mut()
+          .ime_commit_pending
+          .push_str(&text);
       },
       ImeEvent::DeleteSurrounding { before, after } => {
-        self.windows[idx].ime_delete_pending = (before, after);
+        self.windows[idx].tab_mut().ime_delete_pending = (before, after);
       },
       ImeEvent::Done => self.ime_done(ctx, idx),
     }
@@ -248,10 +269,9 @@ impl WindowApp for App {
   fn on_readable(&mut self, ctx: &mut dyn WindowCtx, token: u64) {
     if token == IPC_LISTEN_TOKEN {
       self.accept_clients(ctx);
-    } else if let Some(idx) =
-      self.windows.iter().position(|w| w.pty_token == token)
+    } else if let Some((widx, tidx)) = self.tab_where(|t| t.pty_token == token)
     {
-      self.read_pty(ctx, idx);
+      self.read_pty(ctx, widx, tidx);
     } else if self.ipc_clients.contains_key(&token) {
       self.read_client(ctx, token);
     }

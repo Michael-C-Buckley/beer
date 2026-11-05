@@ -9,11 +9,18 @@ use std::{
 use beer_protocols::key;
 use beer_window::{KeyEvent, KeyKind, WindowCtx};
 
-use super::{App, WindowLaunch, WindowOverrides, hint_labels, write_all};
+use super::{
+  App,
+  ConfirmClose,
+  WindowLaunch,
+  WindowOverrides,
+  hint_labels,
+  write_all,
+};
 use crate::bindings::Action;
 impl App {
   pub(super) fn write_to_pty(&mut self, idx: usize, bytes: &[u8]) {
-    if let Some(session) = self.windows[idx].session.as_mut()
+    if let Some(session) = self.windows[idx].session_mut()
       && let Err(err) = write_all(session.pty.master(), bytes)
     {
       tracing::warn!("write to pty: {err}");
@@ -21,7 +28,7 @@ impl App {
   }
 
   pub(super) fn send_to_shell(&mut self, idx: usize, bytes: &[u8]) {
-    if let Some(session) = self.windows[idx].session.as_mut() {
+    if let Some(session) = self.windows[idx].session_mut() {
       session.term.scroll_to_bottom();
       session.term.grid_mut().clear_selection();
       let _ = write_all(session.pty.master(), bytes);
@@ -41,23 +48,26 @@ impl App {
       KeyKind::Repeat
     };
     self.hide_pointer(ctx, idx);
-    if self.windows[idx].confirm_close {
+    let tab = self.windows[idx].tab();
+    if tab.confirm_close.is_some() {
       self.confirm_key(ctx, idx, event);
       return;
     }
-    if self.windows[idx].unicode_input.is_some() {
+    if tab.unicode_input.is_some() {
       self.unicode_key(idx, event);
       return;
     }
-    if self.windows[idx].url_mode {
+    if tab.url_mode {
       self.url_key(ctx, idx, event);
       return;
     }
-    if self.windows[idx].searching {
+    if tab.searching {
       self.search_key(idx, event);
       return;
     }
-    if let Some(action) = self.bindings.action(event, self.modifiers) {
+    if let Some(action) = self.bindings.action(event, self.modifiers)
+      && self.tab_action_applies(idx, action)
+    {
       self.dispatch_action(ctx, idx, action);
       return;
     }
@@ -66,10 +76,8 @@ impl App {
       self.send_to_shell(idx, &bytes);
       return;
     }
-    let (app_cursor, app_keypad, kitty) = self.windows[idx]
-      .session
-      .as_ref()
-      .map_or((false, false, 0), |s| {
+    let (app_cursor, app_keypad, kitty) =
+      self.windows[idx].session().map_or((false, false, 0), |s| {
         let g = s.term.grid();
         (g.app_cursor(), g.app_keypad(), g.kitty_flags())
       });
@@ -84,9 +92,13 @@ impl App {
   }
 
   pub(super) fn handle_key_release(&mut self, idx: usize, event: &KeyEvent) {
-    self.windows[idx].keys_down.remove(&event.raw_code);
+    // A press from before a tab switch or focus change was never seen by this
+    // tab's application.
+    if !self.windows[idx].keys_down.remove(&event.raw_code) {
+      return;
+    }
     let (app_cursor, kitty) =
-      self.windows[idx].session.as_ref().map_or((false, 0), |s| {
+      self.windows[idx].session().map_or((false, 0), |s| {
         (s.term.grid().app_cursor(), s.term.grid().kitty_flags())
       });
     if kitty == 0 {
@@ -106,14 +118,18 @@ impl App {
   fn unicode_key(&mut self, idx: usize, event: &KeyEvent) {
     use beer_window::Keysym;
     match event.keysym {
-      Keysym::Escape => self.windows[idx].unicode_input = None,
+      Keysym::Escape => self.windows[idx].tab_mut().unicode_input = None,
       Keysym::BackSpace => {
-        if let Some(buf) = self.windows[idx].unicode_input.as_mut() {
+        if let Some(buf) = self.windows[idx].tab_mut().unicode_input.as_mut() {
           buf.pop();
         }
       },
       Keysym::Return | Keysym::KP_Enter | Keysym::space => {
-        let buf = self.windows[idx].unicode_input.take().unwrap_or_default();
+        let buf = self.windows[idx]
+          .tab_mut()
+          .unicode_input
+          .take()
+          .unwrap_or_default();
         if let Some(c) = u32::from_str_radix(buf.trim(), 16)
           .ok()
           .and_then(char::from_u32)
@@ -127,7 +143,7 @@ impl App {
         if let Some(text) = event.utf8.as_ref() {
           let hex: String =
             text.chars().filter(char::is_ascii_hexdigit).collect();
-          if let Some(buf) = self.windows[idx].unicode_input.as_mut()
+          if let Some(buf) = self.windows[idx].tab_mut().unicode_input.as_mut()
             && buf.len() + hex.len() <= 6
           {
             buf.push_str(&hex);
@@ -143,7 +159,7 @@ impl App {
     match event.keysym {
       Keysym::Escape => self.exit_url_mode(idx),
       Keysym::BackSpace => {
-        self.windows[idx].url_input.pop();
+        self.windows[idx].tab_mut().url_input.pop();
         self.windows[idx].needs_draw = true;
       },
       _ => {
@@ -151,13 +167,16 @@ impl App {
           return;
         };
         for c in text.chars().filter(char::is_ascii_alphabetic) {
-          self.windows[idx].url_input.push(c.to_ascii_lowercase());
+          self.windows[idx]
+            .tab_mut()
+            .url_input
+            .push(c.to_ascii_lowercase());
         }
-        let win = &self.windows[idx];
-        if let Some(i) = win.url_labels.iter().position(|l| *l == win.url_input)
+        let tab = self.windows[idx].tab();
+        if let Some(i) = tab.url_labels.iter().position(|l| *l == tab.url_input)
         {
-          let url = win.url_hits[i].url.clone();
-          let copy = win.url_copy;
+          let url = tab.url_hits[i].url.clone();
+          let copy = tab.url_copy;
           self.exit_url_mode(idx);
           if copy {
             self.clipboard.clone_from(&url);
@@ -165,7 +184,7 @@ impl App {
           } else {
             self.open_url(&url);
           }
-        } else if !win.url_labels.iter().any(|l| l.starts_with(&win.url_input))
+        } else if !tab.url_labels.iter().any(|l| l.starts_with(&tab.url_input))
         {
           self.exit_url_mode(idx);
         } else {
@@ -187,11 +206,16 @@ impl App {
     let id = self.windows[idx].id;
     match event.keysym {
       Keysym::y | Keysym::Y => {
-        self.windows[idx].confirm_close = false;
-        self.close(ctx, id);
+        match self.windows[idx].tab_mut().confirm_close.take() {
+          Some(ConfirmClose::Tab) => {
+            let tidx = self.windows[idx].active;
+            self.drop_tab(ctx, idx, tidx, 0);
+          },
+          _ => self.close(ctx, id),
+        }
       },
       Keysym::n | Keysym::N | Keysym::Escape => {
-        self.windows[idx].confirm_close = false;
+        self.windows[idx].tab_mut().confirm_close = None;
         self.windows[idx].needs_draw = true;
       },
       _ => {},
@@ -200,15 +224,15 @@ impl App {
 
   fn search_key(&mut self, idx: usize, event: &KeyEvent) {
     use beer_window::Keysym;
-    let win = &mut self.windows[idx];
-    let Some(session) = win.session.as_mut() else {
+    let tab = self.windows[idx].tab_mut();
+    let Some(session) = tab.session.as_mut() else {
       return;
     };
     let grid = session.term.grid_mut();
     match event.keysym {
       Keysym::Escape => {
         grid.clear_search();
-        win.searching = false;
+        tab.searching = false;
       },
       Keysym::Return | Keysym::KP_Enter | Keysym::Up | Keysym::Page_Up => {
         grid.search_step(false);
@@ -231,7 +255,7 @@ impl App {
         }
       },
     }
-    win.needs_draw = true;
+    self.windows[idx].needs_draw = true;
   }
 
   pub(super) fn dispatch_action(
@@ -248,7 +272,7 @@ impl App {
       Action::ScrollPageDown => self.scroll_page(idx, false),
       Action::ScrollTop => self.scroll_view(idx, isize::MAX),
       Action::ScrollBottom => {
-        if let Some(s) = self.windows[idx].session.as_mut() {
+        if let Some(s) = self.windows[idx].session_mut() {
           s.term.scroll_to_bottom();
           self.windows[idx].needs_draw = true;
         }
@@ -269,6 +293,20 @@ impl App {
         ctx.set_fullscreen(win.id, win.fullscreen);
       },
       Action::NewWindow => self.spawn_new_window(ctx, idx),
+      Action::NewTab => self.new_tab(ctx, idx),
+      Action::CloseTab => self.close_tab(ctx, idx, self.windows[idx].active),
+      Action::TabNext => self.step_tab(ctx, idx, 1),
+      Action::TabPrev => self.step_tab(ctx, idx, -1),
+      Action::TabMoveLeft => self.move_tab(idx, -1),
+      Action::TabMoveRight => self.move_tab(idx, 1),
+      Action::TabGoto(n) => {
+        let to = if n == 0 {
+          self.windows[idx].tabs.len() - 1
+        } else {
+          usize::from(n) - 1
+        };
+        self.activate_tab(ctx, idx, to);
+      },
       Action::JumpPromptUp => self.jump_prompt(idx, true),
       Action::JumpPromptDown => self.jump_prompt(idx, false),
       Action::PipeCommandOutput => self.pipe_command_output(idx),
@@ -277,14 +315,14 @@ impl App {
       Action::UrlMode => self.enter_url_mode(idx, false),
       Action::UrlCopy => self.enter_url_mode(idx, true),
       Action::UnicodeInput => {
-        self.windows[idx].unicode_input = Some(String::new());
+        self.windows[idx].tab_mut().unicode_input = Some(String::new());
         self.windows[idx].needs_draw = true;
       },
     }
   }
 
   pub(super) fn scroll_view(&mut self, idx: usize, delta: isize) {
-    if let Some(s) = self.windows[idx].session.as_mut() {
+    if let Some(s) = self.windows[idx].session_mut() {
       s.term.scroll_view(delta);
       self.windows[idx].needs_draw = true;
     }
@@ -295,7 +333,7 @@ impl App {
     reason = "a page height never approaches isize::MAX"
   )]
   fn scroll_page(&mut self, idx: usize, up: bool) {
-    if let Some(s) = self.windows[idx].session.as_mut() {
+    if let Some(s) = self.windows[idx].session_mut() {
       let page = s.term.page() as isize;
       s.term.scroll_view(if up { page } else { -page });
       self.windows[idx].needs_draw = true;
@@ -303,27 +341,27 @@ impl App {
   }
 
   fn toggle_search(&mut self, idx: usize) {
-    let win = &mut self.windows[idx];
-    win.searching = !win.searching;
-    if let Some(s) = win.session.as_mut() {
-      if win.searching {
+    let tab = self.windows[idx].tab_mut();
+    tab.searching = !tab.searching;
+    if let Some(s) = tab.session.as_mut() {
+      if tab.searching {
         s.term.grid_mut().set_search("");
       } else {
         s.term.grid_mut().clear_search();
       }
     }
-    win.needs_draw = true;
+    self.windows[idx].needs_draw = true;
   }
 
   fn jump_prompt(&mut self, idx: usize, up: bool) {
-    if let Some(s) = self.windows[idx].session.as_mut() {
+    if let Some(s) = self.windows[idx].session_mut() {
       s.term.grid_mut().jump_prompt(up);
       self.windows[idx].needs_draw = true;
     }
   }
 
   fn enter_url_mode(&mut self, idx: usize, copy: bool) {
-    let Some(session) = self.windows[idx].session.as_ref() else {
+    let Some(session) = self.windows[idx].session() else {
       return;
     };
     let hits = session.term.grid().visible_urls();
@@ -331,30 +369,30 @@ impl App {
       return;
     }
     let labels = hint_labels(hits.len());
-    let win = &mut self.windows[idx];
-    win.url_labels = labels;
-    win.url_hits = hits;
-    win.url_input = String::new();
-    win.url_mode = true;
-    win.url_copy = copy;
-    win.needs_draw = true;
+    let tab = self.windows[idx].tab_mut();
+    tab.url_labels = labels;
+    tab.url_hits = hits;
+    tab.url_input = String::new();
+    tab.url_mode = true;
+    tab.url_copy = copy;
+    self.windows[idx].needs_draw = true;
   }
 
   fn exit_url_mode(&mut self, idx: usize) {
+    let tab = self.windows[idx].tab_mut();
+    tab.url_mode = false;
+    tab.url_copy = false;
+    tab.url_hits.clear();
+    tab.url_labels.clear();
+    tab.url_input.clear();
     let win = &mut self.windows[idx];
-    win.url_mode = false;
-    win.url_copy = false;
-    win.url_hits.clear();
-    win.url_labels.clear();
-    win.url_input.clear();
     win.snaps.clear();
     win.needs_draw = true;
   }
 
   fn spawn_new_window(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
     let cwd = self.windows[idx]
-      .session
-      .as_ref()
+      .session()
       .and_then(|s| s.term.cwd())
       .map(PathBuf::from);
     self.open(ctx, WindowLaunch {
@@ -374,8 +412,7 @@ impl App {
     count: isize,
   ) {
     let app_cursor = self.windows[idx]
-      .session
-      .as_ref()
+      .session()
       .is_some_and(|s| s.term.grid().app_cursor());
     let seq: &[u8] = match (up, app_cursor) {
       (true, false) => b"\x1b[A",
@@ -408,8 +445,7 @@ impl App {
 
   fn pipe_command_output(&self, idx: usize) {
     let text = self.windows[idx]
-      .session
-      .as_ref()
+      .session()
       .and_then(|s| s.term.grid().last_command_output());
     if let Some(text) = text {
       self.pipe_text(idx, &text);
@@ -417,14 +453,14 @@ impl App {
   }
 
   fn pipe_visible(&self, idx: usize) {
-    if let Some(s) = self.windows[idx].session.as_ref() {
+    if let Some(s) = self.windows[idx].session() {
       let text = s.term.grid().visible_text();
       self.pipe_text(idx, &text);
     }
   }
 
   fn pipe_scrollback(&self, idx: usize) {
-    if let Some(s) = self.windows[idx].session.as_ref() {
+    if let Some(s) = self.windows[idx].session() {
       let text = s.term.grid().scrollback_text();
       self.pipe_text(idx, &text);
     }
@@ -441,7 +477,7 @@ impl App {
     let Some((program, args)) = argv.split_first() else {
       return;
     };
-    let session = self.windows[idx].session.as_ref();
+    let session = self.windows[idx].session();
     let mut cmd = Command::new(program);
     cmd
       .args(args)

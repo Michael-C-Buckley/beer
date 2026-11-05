@@ -1,4 +1,6 @@
 use super::{
+  BarLayout,
+  TabLabel,
   canvas::Canvas,
   geometry::{
     box_arms,
@@ -10,7 +12,7 @@ use super::{
   },
 };
 use crate::{
-  config::AlphaBlending,
+  config::{AlphaBlending, TabLayout, TabPosition, TabStyle},
   font::{CellMetrics, Glyph, GlyphData},
   theme::Rgb,
 };
@@ -326,4 +328,117 @@ fn single_cross_and_corner_geometry() {
   let corner = render_glyph('\u{250C}', 16); // ┌
   assert!(corner(8, 8), "corner centre should be inked");
   assert!(!corner(0, 0), "corner should not ink the opposite quadrant");
+}
+
+fn layout(pos: TabPosition, lay: TabLayout, tabs: usize) -> BarLayout {
+  BarLayout {
+    pos,
+    style: TabStyle::Rounded,
+    layout: lay,
+    // A 600x400 surface with a 40px strip on the given edge.
+    rect: match pos {
+      TabPosition::Top => (0, 0, 600, 40),
+      TabPosition::Bottom => (0, 360, 600, 40),
+      TabPosition::Left => (0, 0, 180, 400),
+      TabPosition::Right => (420, 0, 180, 400),
+    },
+    tabs,
+    margin: 8,
+    padding: 10,
+    label_padding: 15,
+    radius: 20,
+    tab_len: 100,
+    unread_indicator: "●".to_string(),
+  }
+}
+
+#[test]
+fn fill_layout_divides_the_bar_between_tabs() {
+  let l = layout(TabPosition::Top, TabLayout::Fill, 3);
+  // 600 wide, 8px margin each end, two 10px gaps: (584 - 20) / 3 = 188.
+  let (x0, y0, w0, h0) = l.tab_rect(0).unwrap();
+  assert_eq!((x0, y0, w0, h0), (8, 8, 188, 24));
+  assert_eq!(l.tab_rect(1).unwrap().0, 8 + 188 + 10);
+  assert_eq!(l.tab_rect(2).unwrap().0, 8 + 2 * (188 + 10));
+  assert_eq!(l.tab_rect(3), None);
+}
+
+#[test]
+#[expect(
+  clippy::many_single_char_names,
+  reason = "rect destructuring reads better than long names in these checks"
+)]
+fn vertical_layout_runs_down_the_side() {
+  let l = layout(TabPosition::Left, TabLayout::Fill, 2);
+  let (x, y, w, h) = l.tab_rect(0).unwrap();
+  assert_eq!((x, y, w), (8, 8, 180 - 16));
+  // 400 tall, 16px of margin, one 10px gap: (384 - 10) / 2 = 187.
+  assert_eq!(h, 187);
+  assert_eq!(l.tab_rect(1).unwrap().1, 8 + 187 + 10);
+}
+
+#[test]
+fn floating_layout_keeps_a_fixed_length_and_stops_at_the_edge() {
+  let l = layout(TabPosition::Top, TabLayout::Floating, 12);
+  assert_eq!(l.tab_rect(0).unwrap().2, 100);
+  assert_eq!(l.tab_rect(1).unwrap(), (8 + 110, 8, 100, 24));
+  // 8 + 5*110 + 100 = 658 > 600 - 8
+  assert_eq!(l.tab_rect(5), None);
+}
+
+#[test]
+fn a_bar_too_small_places_nothing() {
+  let mut l = layout(TabPosition::Top, TabLayout::Fill, 3);
+  l.rect = (0, 0, 20, 40);
+  assert_eq!(l.tab_rect(0), None);
+  l.rect = (0, 0, 600, 10);
+  assert_eq!(l.tab_rect(0), None);
+}
+
+#[test]
+#[expect(
+  clippy::many_single_char_names,
+  reason = "rect destructuring reads better than long names in these checks"
+)]
+fn every_tab_is_hit_at_its_own_centre() {
+  for pos in [
+    TabPosition::Top,
+    TabPosition::Bottom,
+    TabPosition::Left,
+    TabPosition::Right,
+  ] {
+    for lay in [TabLayout::Fill, TabLayout::Floating] {
+      let l = layout(pos, lay, 3);
+      for i in 0..3 {
+        let (x, y, w, h) = l.tab_rect(i).expect("tab fits");
+        let (cx, cy) = (
+          f64::from(x) + f64::from(w) / 2.0,
+          f64::from(y) + f64::from(h) / 2.0,
+        );
+        assert_eq!(l.hit(cx, cy), Some(i), "{pos:?} {lay:?} tab {i}");
+      }
+      let (x, y, w, h) = l.tab_rect(0).unwrap();
+      let (gx, gy) = if pos.vertical() {
+        (f64::from(x) + 1.0, f64::from(y) + f64::from(h) + 5.0)
+      } else {
+        (f64::from(x) + f64::from(w) + 5.0, f64::from(y) + 1.0)
+      };
+      assert_eq!(l.hit(gx, gy), None, "{pos:?} {lay:?} gap");
+    }
+  }
+}
+
+#[test]
+fn unread_outranks_the_activity_marker() {
+  let (unread, ok) = (Rgb(1, 2, 3), Rgb(4, 5, 6));
+  let mut label = TabLabel {
+    text:   String::new(),
+    unread: true,
+    marker: Some(ok),
+  };
+  assert_eq!(label.indicator(unread), Some(unread));
+  label.unread = false;
+  assert_eq!(label.indicator(unread), Some(ok));
+  label.marker = None;
+  assert_eq!(label.indicator(unread), None);
 }

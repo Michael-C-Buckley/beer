@@ -1,10 +1,12 @@
 use std::str;
 
+use beer_protocols::style::PromptKind;
 use vte::Perform;
 
 use super::{
   Charset,
   ClipboardOp,
+  CommandState,
   CursorShape,
   DaLevel,
   Dynamic,
@@ -294,8 +296,9 @@ impl Perform for Term {
           self.cwd = file_uri_path(uri);
         }
       },
-      // OSC 133: shell-integration prompt marks (A/B/C/D, with optional
-      // `;key=value` attributes we ignore).
+      // OSC 133: shell-integration prompt marks (A/B/C/D). `D` may carry the
+      // command's exit status as `OSC 133 ; D ; <code>`, and the remaining
+      // `;key=value` attributes are ignored.
       Some(&n) if n == b"133" => {
         if let Some(kind) = params
           .get(1)
@@ -303,6 +306,28 @@ impl Perform for Term {
           .and_then(|&b| prompt_kind(b))
         {
           self.grid.set_prompt_mark(kind);
+          self.command = match kind {
+            // Shells send `D` and the next prompt's `A` back to back, so the
+            // finished state holds until the next command starts.
+            PromptKind::PromptStart | PromptKind::CmdStart => {
+              match self.command {
+                CommandState::Exited(_) | CommandState::Done => self.command,
+                _ => CommandState::Prompt,
+              }
+            },
+            PromptKind::OutputStart => CommandState::Running,
+            // Some precmd hooks send `D` before the first command too.
+            PromptKind::CmdEnd if self.command != CommandState::Running => {
+              self.command
+            },
+            PromptKind::CmdEnd => {
+              params
+                .get(2)
+                .and_then(|p| str::from_utf8(p).ok())
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .map_or(CommandState::Done, CommandState::Exited)
+            },
+          };
         }
       },
       // OSC 8: hyperlink. `OSC 8 ; params ; URI ST`; an empty URI ends the

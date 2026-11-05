@@ -24,7 +24,7 @@ use std::{
 };
 
 use beer_protocols::codec;
-use beer_window::{Modifiers, WindowCtx, WindowId};
+use beer_window::{Modifiers, PointerButton, WindowCtx, WindowId};
 
 use crate::{
   bindings::Bindings,
@@ -33,7 +33,7 @@ use crate::{
   grid::{Cell, CursorShape, Flags, Grid, UrlHit},
   ipc,
   pty::Pty,
-  render::Renderer,
+  render::{BarLayout, Renderer, TabLabel},
   vt::{ClipboardOp, Notification, Term},
 };
 
@@ -43,8 +43,11 @@ mod keyboard;
 mod paint;
 mod pointer;
 mod session;
+mod tabs;
 
 mod lifecycle;
+
+use tabs::{Activity, ConfirmClose};
 
 const MULTI_CLICK_MS: u32 = 400;
 /// Blink half-period.
@@ -57,11 +60,16 @@ const FLASH_MS: u64 = 60;
 const AUTOSCROLL_MS: u64 = 40;
 /// Pause before reflowing after a live resize configure.
 const RESIZE_REFLOW_MS: u64 = 150;
+/// Output this soon after a resize is the shell redrawing for SIGWINCH, so it
+/// does not mark a background tab unread.
+const RESIZE_REDRAW_MS: u64 = 200;
 const TOUCH_HOLD_MS: u64 = 500;
 /// Graphics-animation beat while animating.
 const ANIM_MS: u32 = 100;
 /// Force synchronized output (DECSET 2026) open after this long.
 const SYNC_TIMEOUT_MS: u64 = 150;
+/// How often each tab's foreground job is sampled for the activity marker.
+const ACTIVITY_MS: u64 = 400;
 /// Bound on accepted IPC connections per wake and pending clients.
 const MAX_IPC_ACCEPTS_PER_WAKE: usize = 16;
 const MAX_PENDING_IPC_CLIENTS: usize = 64;
@@ -73,6 +81,7 @@ const ANIM_TOKEN: u64 = 2;
 const IPC_SWEEP_TOKEN: u64 = 3;
 const IPC_LISTEN_TOKEN: u64 = 4;
 const RAPID_BLINK_TOKEN: u64 = 5;
+const ACTIVITY_TOKEN: u64 = 6;
 const TOKEN_BASE: u64 = 16;
 
 /// MIME types offered/accepted for clipboard text (used by the OSC 52 reply).
@@ -123,8 +132,8 @@ struct TouchState {
 
 #[derive(Clone, Copy)]
 enum WindowTimer {
-  Flash,
-  Sync,
+  Flash(usize),
+  Sync(usize),
   Resize,
   Touch,
   Autoscroll,
@@ -144,50 +153,27 @@ struct RowSnap {
   blink:   u8,
 }
 
-/// Per-window terminal state (everything not owned by the platform backend).
+/// One tab of a window, a terminal session and its per-session modes.
 #[expect(
   clippy::struct_excessive_bools,
-  reason = "independent per-window input/mode flags"
+  reason = "independent per-session mode flags"
 )]
-struct WinState {
-  id:                  WindowId,
+struct Tab {
   session:             Option<Session>,
   pending_cwd:         Option<PathBuf>,
   pending_env:         Vec<(String, String)>,
   pending_command:     Vec<String>,
-  window_number:       u64,
   hold:                bool,
   held_exit:           Option<u8>,
   client:              Option<UnixStream>,
-  /// Logical surface size and scale, mirrored from configure/scale so pointer
-  /// mapping and the present size are computable app-side.
-  width:               u32,
-  height:              u32,
-  scale120:            u32,
-  focused:             bool,
   title:               Option<String>,
-  fullscreen:          bool,
-  /// Per-buffer damage snapshots, keyed by the backend's buffer id.
-  snaps:               HashMap<u64, Vec<RowSnap>>,
-  /// Source tokens (into the backend loop) owned by this window.
+  /// Source tokens (into the backend loop) owned by this tab.
   pty_token:           u64,
-  autoscroll_token:    Option<u64>,
-  resize_token:        Option<u64>,
   flash_token:         Option<u64>,
   sync_token:          Option<u64>,
-  // Input / mode state.
-  selecting:           bool,
-  /// Awaiting y/n confirmation to close a window with a running job.
-  confirm_close:       bool,
-  /// Whether the pointer is currently hidden because the user is typing.
-  pointer_hidden:      bool,
-  hovered_link:        Option<NonZeroU16>,
-  press_cell:          Option<(usize, usize)>,
-  pressed_button:      Option<u8>,
-  last_report_cell:    Option<(usize, usize)>,
-  autoscroll:          isize,
-  pointer_pos:         (f64, f64),
-  last_click:          Option<(Instant, usize, usize, u32)>,
+  flashing:            bool,
+  /// Awaiting y/n confirmation to close a tab or window with a running job.
+  confirm_close:       Option<ConfirmClose>,
   searching:           bool,
   url_mode:            bool,
   url_copy:            bool,
@@ -195,22 +181,111 @@ struct WinState {
   url_labels:          Vec<String>,
   url_input:           String,
   unicode_input:       Option<String>,
-  keys_down:           HashSet<u32>,
-  touch:               Option<TouchState>,
-  touch_token:         Option<u64>,
   preedit:             String,
   ime_preedit_pending: String,
   ime_commit_pending:  String,
   /// Bytes the IME asked to delete before/after the cursor, applied on Done.
   ime_delete_pending:  (u32, u32),
-  flashing:            bool,
+  /// Output arrived while this tab was in the background.
+  unseen_output:       bool,
+  resized_at:          Option<Instant>,
+  activity:            Activity,
+}
+
+impl Tab {
+  const fn new(
+    cwd: Option<PathBuf>,
+    env: Vec<(String, String)>,
+    command: Vec<String>,
+    hold: bool,
+    client: Option<UnixStream>,
+    pty_token: u64,
+  ) -> Self {
+    Self {
+      session: None,
+      pending_cwd: cwd,
+      pending_env: env,
+      pending_command: command,
+      hold,
+      held_exit: None,
+      client,
+      title: None,
+      pty_token,
+      flash_token: None,
+      sync_token: None,
+      flashing: false,
+      confirm_close: None,
+      searching: false,
+      url_mode: false,
+      url_copy: false,
+      url_hits: Vec::new(),
+      url_labels: Vec::new(),
+      url_input: String::new(),
+      unicode_input: None,
+      preedit: String::new(),
+      ime_preedit_pending: String::new(),
+      ime_commit_pending: String::new(),
+      ime_delete_pending: (0, 0),
+      unseen_output: false,
+      resized_at: None,
+      activity: Activity::Idle,
+    }
+  }
+}
+
+/// Per-window terminal state (everything not owned by the platform backend).
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "independent per-window input/mode flags"
+)]
+struct WinState {
+  id:               WindowId,
+  /// Never empty, since closing the last tab closes the window.
+  tabs:             Vec<Tab>,
+  /// Index into `tabs` of the session on screen.
+  active:           usize,
+  /// Title requested by a `--title` client, shown until the shell sets one.
+  title_override:   Option<String>,
+  window_number:    u64,
+  /// Logical surface size and scale, mirrored from configure/scale so pointer
+  /// mapping and the present size are computable app-side.
+  width:            u32,
+  height:           u32,
+  scale120:         u32,
+  focused:          bool,
+  fullscreen:       bool,
+  /// Per-buffer damage snapshots, keyed by the backend's buffer id.
+  snaps:            HashMap<u64, Vec<RowSnap>>,
+  /// The tab bar each buffer was last painted with, alongside `snaps`.
+  bar_snaps:        HashMap<u64, (BarLayout, Vec<TabLabel>, usize)>,
+  /// Source tokens (into the backend loop) owned by this window.
+  autoscroll_token: Option<u64>,
+  resize_token:     Option<u64>,
+  selecting:        bool,
+  /// The button whose current press landed on the tab bar.
+  bar_pressed:      Option<PointerButton>,
+  bar_hovered:      bool,
+  /// Smooth-scroll distance over the bar not yet turned into a tab step.
+  bar_scroll:       f64,
+  /// Whether the pointer is currently hidden because the user is typing.
+  pointer_hidden:   bool,
+  hovered_link:     Option<NonZeroU16>,
+  press_cell:       Option<(usize, usize)>,
+  pressed_button:   Option<u8>,
+  last_report_cell: Option<(usize, usize)>,
+  autoscroll:       isize,
+  pointer_pos:      (f64, f64),
+  last_click:       Option<(Instant, usize, usize, u32)>,
+  keys_down:        HashSet<u32>,
+  touch:            Option<TouchState>,
+  touch_token:      Option<u64>,
   /// Cell geometry of this window's renderer (physical px), refreshed whenever
   /// its scale's renderer is (re)built. Read by the pointer/grid geometry so
   /// it stays correct no matter which window's renderer was touched last.
-  metrics:             CellMetrics,
+  metrics:          CellMetrics,
   /// Displayed state changed; a repaint is requested at the next trait-method
   /// boundary via `WindowCtx::request_redraw`.
-  needs_draw:          bool,
+  needs_draw:       bool,
 }
 
 impl WinState {
@@ -222,28 +297,30 @@ impl WinState {
   ) -> Self {
     Self {
       id,
-      session: None,
-      pending_cwd: launch.cwd,
-      pending_env: launch.env,
-      pending_command: launch.command,
+      tabs: vec![Tab::new(
+        launch.cwd,
+        launch.env,
+        launch.command,
+        launch.hold,
+        launch.client,
+        pty_token,
+      )],
+      active: 0,
+      title_override: launch.overrides.title,
       window_number,
-      hold: launch.hold,
-      held_exit: None,
-      client: launch.client,
       width: 1,
       height: 1,
       scale120: 120,
       focused: false,
-      title: None,
       fullscreen: false,
       snaps: HashMap::new(),
-      pty_token,
+      bar_snaps: HashMap::new(),
       autoscroll_token: None,
       resize_token: None,
-      flash_token: None,
-      sync_token: None,
       selecting: false,
-      confirm_close: false,
+      bar_pressed: None,
+      bar_hovered: false,
+      bar_scroll: 0.0,
       pointer_hidden: false,
       hovered_link: None,
       press_cell: None,
@@ -252,21 +329,9 @@ impl WinState {
       autoscroll: 0,
       pointer_pos: (0.0, 0.0),
       last_click: None,
-      searching: false,
-      url_mode: false,
-      url_copy: false,
-      url_hits: Vec::new(),
-      url_labels: Vec::new(),
-      url_input: String::new(),
-      unicode_input: None,
       keys_down: HashSet::new(),
       touch: None,
       touch_token: None,
-      preedit: String::new(),
-      ime_preedit_pending: String::new(),
-      ime_commit_pending: String::new(),
-      ime_delete_pending: (0, 0),
-      flashing: false,
       // Non-zero placeholder until the window's renderer is ensured (before any
       // geometry read); avoids a divide-by-zero if ever read early.
       metrics: CellMetrics {
@@ -277,6 +342,22 @@ impl WinState {
       },
       needs_draw: false,
     }
+  }
+
+  fn tab(&self) -> &Tab {
+    &self.tabs[self.active]
+  }
+
+  fn tab_mut(&mut self) -> &mut Tab {
+    &mut self.tabs[self.active]
+  }
+
+  fn session(&self) -> Option<&Session> {
+    self.tab().session.as_ref()
+  }
+
+  fn session_mut(&mut self) -> Option<&mut Session> {
+    self.tab_mut().session.as_mut()
   }
 }
 
@@ -299,6 +380,7 @@ pub struct App {
   blink_armed:     bool,
   rapid_armed:     bool,
   anim_armed:      bool,
+  activity_armed:  bool,
   ipc_sweep_armed: bool,
   modifiers:       Modifiers,
   windows:         Vec<WinState>,
@@ -543,26 +625,24 @@ fn sync_timer(
   }
 }
 
-fn status_bar_text(
-  win: &WinState,
-  grid: &Grid,
-  indicator: bool,
-) -> Option<String> {
-  if win.confirm_close {
-    Some("close terminal with a running job? (y/n)".to_string())
-  } else if let Some(hex) = win.unicode_input.as_ref() {
-    Some(format!("unicode: U+{}", hex.to_uppercase()))
-  } else if win.searching {
-    let (n, total) = grid.search_count();
-    Some(format!(
-      "search: {}  [{n}/{total}]",
-      grid.search_query().unwrap_or("")
-    ))
-  } else if indicator && !grid.view_at_bottom() {
-    let (position, total) = grid.scroll_position();
-    Some(format!("scrollback: {position}/{total}"))
-  } else {
-    None
+fn status_bar_text(tab: &Tab, grid: &Grid, indicator: bool) -> Option<String> {
+  match (tab.confirm_close, tab.unicode_input.as_ref()) {
+    (Some(scope), _) => {
+      Some(format!("close {} with a running job? (y/n)", scope.noun()))
+    },
+    (None, Some(hex)) => Some(format!("unicode: U+{}", hex.to_uppercase())),
+    _ if tab.searching => {
+      let (n, total) = grid.search_count();
+      Some(format!(
+        "search: {}  [{n}/{total}]",
+        grid.search_query().unwrap_or("")
+      ))
+    },
+    _ if indicator && !grid.view_at_bottom() => {
+      let (position, total) = grid.scroll_position();
+      Some(format!("scrollback: {position}/{total}"))
+    },
+    _ => None,
   }
 }
 
@@ -574,14 +654,14 @@ impl App {
   )]
   fn ime_set_cursor(&self, ctx: &mut dyn WindowCtx, idx: usize) {
     let w = &self.windows[idx];
-    let Some(session) = w.session.as_ref() else {
+    let Some(session) = w.session() else {
       return;
     };
     let (cx, cy) = session.term.grid().cursor();
     let m = w.metrics;
     let scale = f64::from(w.scale120) / 120.0;
-    let pad_x = f64::from(self.to_phys(w, self.config.main.pad_x));
-    let pad_y = f64::from(self.to_phys(w, self.config.main.pad_y));
+    let (pad_x, pad_y) = self.grid_origin(idx);
+    let (pad_x, pad_y) = (f64::from(pad_x), f64::from(pad_y));
     let x = ((cx as f64).mul_add(f64::from(m.width), pad_x) / scale) as i32;
     let y = ((cy as f64).mul_add(f64::from(m.height), pad_y) / scale) as i32;
     let cw = (f64::from(m.width) / scale) as i32;
@@ -591,10 +671,10 @@ impl App {
 
   fn ime_done(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
     let (commit, delete) = {
-      let win = &mut self.windows[idx];
-      let commit = mem::take(&mut win.ime_commit_pending);
-      let delete = mem::take(&mut win.ime_delete_pending);
-      win.preedit = mem::take(&mut win.ime_preedit_pending);
+      let tab = self.windows[idx].tab_mut();
+      let commit = mem::take(&mut tab.ime_commit_pending);
+      let delete = mem::take(&mut tab.ime_delete_pending);
+      tab.preedit = mem::take(&mut tab.ime_preedit_pending);
       (commit, delete)
     };
     // The protocol applies the surrounding-text deletion before the commit.
@@ -627,12 +707,7 @@ impl App {
   }
 
   fn selection_text(&self, idx: usize) -> Option<String> {
-    let text = self.windows[idx]
-      .session
-      .as_ref()?
-      .term
-      .grid()
-      .selection_text()?;
+    let text = self.windows[idx].session()?.term.grid().selection_text()?;
     (!text.is_empty()).then_some(text)
   }
 
@@ -653,7 +728,7 @@ impl App {
   fn handle_clipboard_ops(
     &mut self,
     ctx: &mut dyn WindowCtx,
-    idx: usize,
+    (widx, tidx): (usize, usize),
     ops: Vec<ClipboardOp>,
   ) {
     for op in ops {
@@ -690,19 +765,21 @@ impl App {
             "\x1b]52;{kind};{}\x07",
             codec::base64_encode(text.as_bytes())
           );
-          self.write_to_pty(idx, reply.as_bytes());
+          if let Some(session) = self.windows[widx].tabs[tidx].session.as_ref()
+            && let Err(err) = write_all(session.pty.master(), reply.as_bytes())
+          {
+            tracing::warn!("write to pty: {err}");
+          }
         },
       }
     }
   }
 
   fn paste_bytes(&mut self, idx: usize, data: &[u8]) {
-    let win = &mut self.windows[idx];
-    let Some(session) = win.session.as_mut() else {
+    let Some(session) = self.windows[idx].session_mut() else {
       return;
     };
     session.term.scroll_to_bottom();
-    win.needs_draw = true;
     let bracketed = session.term.grid().bracketed_paste();
     let clean = sanitize_paste(data);
     let fd = session.pty.master();
@@ -713,15 +790,17 @@ impl App {
     } else {
       let _ = write_all(fd, &clean);
     }
+    self.windows[idx].needs_draw = true;
   }
 
+  /// Ring the bell for one tab. Only the tab on screen flashes.
   #[expect(
     clippy::disallowed_methods,
     reason = "configured bell command is a user feature"
   )]
-  fn ring_bell(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
-    if self.config.bell.visual {
-      self.start_flash(ctx, idx);
+  fn ring_bell(&mut self, ctx: &mut dyn WindowCtx, widx: usize, tidx: usize) {
+    if self.config.bell.visual && self.windows[widx].active == tidx {
+      self.start_flash(ctx, widx);
     }
     if let Some((program, args)) = self.config.bell.command.split_first() {
       let _ = Command::new(program)
@@ -731,18 +810,18 @@ impl App {
         .stderr(Stdio::null())
         .spawn();
     }
-    if self.config.bell.urgent && !self.windows[idx].focused {
-      ctx.request_attention(self.windows[idx].id);
+    if self.config.bell.urgent && !self.windows[widx].focused {
+      ctx.request_attention(self.windows[widx].id);
     }
   }
 
   fn start_flash(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
-    self.windows[idx].flashing = true;
+    self.windows[idx].tab_mut().flashing = true;
     self.windows[idx].snaps.clear();
     self.windows[idx].needs_draw = true;
-    if self.windows[idx].flash_token.is_none() {
+    if self.windows[idx].tab().flash_token.is_none() {
       let tok = self.alloc_token();
-      self.windows[idx].flash_token = Some(tok);
+      self.windows[idx].tab_mut().flash_token = Some(tok);
       ctx.arm_timer(tok, FLASH_MS);
     }
   }
@@ -751,14 +830,14 @@ impl App {
     clippy::disallowed_methods,
     reason = "configured notifier is a user feature"
   )]
-  fn send_notification(&self, idx: usize, note: &Notification) {
+  fn send_notification(&self, widx: usize, tidx: usize, note: &Notification) {
     let Some((program, args)) = self.config.notify.command.split_first() else {
       return;
     };
     let title = note
       .title
       .clone()
-      .or_else(|| self.windows.get(idx).and_then(|w| w.title.clone()))
+      .or_else(|| self.windows[widx].tabs[tidx].title.clone())
       .unwrap_or_else(|| "beer".to_string());
     let _ = Command::new(program)
       .args(args)
@@ -777,10 +856,6 @@ impl App {
     let fonts = Fonts::new(&font_options(&self.config.main, px, scale120))
       .context("load font")?;
     let mut renderer = Renderer::new(fonts);
-    renderer.set_padding(
-      phys_at(self.config.main.pad_x, scale120),
-      phys_at(self.config.main.pad_y, scale120),
-    );
     renderer.set_alpha_blending(self.config.colors.alpha_blending);
     Ok(renderer)
   }
@@ -806,23 +881,28 @@ impl App {
     }
   }
 
+  /// Reflow every tab of window `idx`, background ones included, to the
+  /// window's current grid size.
   #[expect(clippy::cast_possible_truncation, reason = "cell metrics fit u16")]
   fn resize_grid(&mut self, idx: usize) {
     self.ensure_renderer(idx);
-    let (cols, rows) = self.grid_dims(&self.windows[idx]);
+    let (cols, rows) = self.grid_dims(idx);
     let m = self.windows[idx].metrics;
     let cell = (m.width as u16, m.height as u16);
-    let Some(session) = self.windows[idx].session.as_mut() else {
-      return;
-    };
-    if (cols as usize, rows as usize)
-      == (session.term.grid().cols(), session.term.grid().rows())
-    {
-      return;
-    }
-    session.term.resize(cols as usize, rows as usize);
-    if let Err(err) = session.pty.resize(cols, rows, cell) {
-      tracing::warn!("resize pty: {err}");
+    for tab in &mut self.windows[idx].tabs {
+      let Some(session) = tab.session.as_mut() else {
+        continue;
+      };
+      if (cols as usize, rows as usize)
+        == (session.term.grid().cols(), session.term.grid().rows())
+      {
+        continue;
+      }
+      session.term.resize(cols as usize, rows as usize);
+      if let Err(err) = session.pty.resize(cols, rows, cell) {
+        tracing::warn!("resize pty: {err}");
+      }
+      tab.resized_at = Some(Instant::now());
     }
   }
 
@@ -855,6 +935,7 @@ impl App {
     for i in 0..self.windows.len() {
       self.resize_grid(i);
       self.windows[i].snaps.clear();
+      self.windows[i].bar_snaps.clear();
       self.windows[i].needs_draw = true;
     }
   }
