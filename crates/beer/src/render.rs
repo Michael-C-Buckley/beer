@@ -295,9 +295,8 @@ impl Renderer {
       (grid.view_at_bottom() && grid.cursor_visible() && cursor_y == y)
         .then_some(cursor_x);
     let room_at = |x: usize| {
-      let next = cells
-        .get(x + 1)
-        .filter(|_| x + 1 < cols && cursor_x != Some(x + 1));
+      let next = (x + 1 < cols && cursor_x != Some(x + 1))
+        .then(|| cells.get(x + 1).unwrap_or(&blank));
       let same_bg =
         next.is_some_and(|n| bg_at(x + 1, n) == bg_at(x, &cells[x]));
       overflow_room(overflow, next, same_bg)

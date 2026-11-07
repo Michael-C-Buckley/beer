@@ -83,6 +83,15 @@ impl App {
     let empty = Vec::new();
     let prev = win.snaps.get(&buf_id).unwrap_or(&empty);
     let fresh = frame.fresh || prev.is_empty();
+    // A reused buffer can already contain the wanted bar while the last
+    // presented buffer showed a different one. Those pixels still need damage.
+    let bar_changed = want_bar.as_ref().is_some_and(|want| {
+      win
+        .presented
+        .back()
+        .and_then(|(last, _)| win.bar_snaps.get(last))
+        != Some(want)
+    });
     let labels =
       want_bar.filter(|want| fresh || win.bar_snaps.get(&buf_id) != Some(want));
     let dirty: Vec<usize> = (0..rows)
@@ -102,7 +111,7 @@ impl App {
       })
       .collect();
     let damage = damage_since(&win.presented, buf_id, &dirty, rows);
-    if damage.is_empty() && labels.is_none() {
+    if damage.is_empty() && labels.is_none() && !bar_changed {
       return;
     }
 
@@ -173,7 +182,7 @@ impl App {
     snaps.truncate(rows);
     self.windows[idx].snaps.insert(buf_id, snaps);
     // Row damage is offset from the grid origin and never covers the bar.
-    let full = fresh || labels.is_some();
+    let full = fresh || labels.is_some() || bar_changed;
     if let Some(painted) = labels {
       self.windows[idx].bar_snaps.insert(buf_id, painted);
     }
