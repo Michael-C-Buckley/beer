@@ -17,7 +17,9 @@ pub fn encode(
   let seq = match event.keysym {
     Keysym::KP_Enter if app_keypad => ss3(b'M'),
     Keysym::Return | Keysym::KP_Enter => prefix_alt(b"\r", mods),
-    Keysym::BackSpace => prefix_alt(b"\x7f", mods),
+    Keysym::BackSpace => {
+      prefix_alt(if mods.ctrl { b"\x08" } else { b"\x7f" }, mods)
+    },
     Keysym::Tab if mods.shift => b"\x1b[Z".to_vec(),
     Keysym::Tab => b"\t".to_vec(),
     Keysym::Escape => b"\x1b".to_vec(),
@@ -435,6 +437,25 @@ mod tests {
       encode(&key(Keysym::a, Some("a")), m, false, false),
       Some(b"\x1ba".to_vec())
     );
+  }
+
+  #[test]
+  fn backspace_distinguishes_control_and_preserves_alt() {
+    let event = key(Keysym::BackSpace, None);
+    for shift in [false, true] {
+      for (ctrl, alt, expected) in [
+        (false, false, b"\x7f".as_slice()),
+        (false, true, b"\x1b\x7f".as_slice()),
+        (true, false, b"\x08".as_slice()),
+        (true, true, b"\x1b\x08".as_slice()),
+      ] {
+        assert_eq!(
+          encode(&event, mods(ctrl, shift, alt), false, false),
+          Some(expected.to_vec()),
+          "ctrl={ctrl}, shift={shift}, alt={alt}"
+        );
+      }
+    }
   }
 
   #[test]
