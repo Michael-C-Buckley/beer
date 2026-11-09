@@ -82,7 +82,9 @@ impl App {
 
     let empty = Vec::new();
     let prev = win.snaps.get(&buf_id).unwrap_or(&empty);
-    let fresh = frame.fresh || prev.is_empty();
+    // Delayed reflow can turn painted rows into margins without reallocating.
+    // Clear and damage the whole buffer, including the retired rows.
+    let fresh = frame.fresh || prev.len() != rows;
     // A reused buffer can already contain the wanted bar while the last
     // presented buffer showed a different one. Those pixels still need damage.
     let bar_changed = want_bar.as_ref().is_some_and(|want| {
