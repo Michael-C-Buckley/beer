@@ -7,6 +7,7 @@ use beer_window::{
   CursorIcon,
   PointerButton,
   PointerEvent,
+  Scroll,
   TouchEvent,
   WindowCtx,
 };
@@ -35,11 +36,32 @@ const fn mouse_button(b: PointerButton) -> Option<MouseButton> {
   }
 }
 
+#[expect(
+  clippy::cast_possible_truncation,
+  reason = "only whole scroll lines are emitted; fractional motion is retained"
+)]
+fn scroll_lines(
+  pending: &mut f64,
+  scroll: Scroll,
+  cell_h: f64,
+  multiplier: f64,
+) -> isize {
+  if multiplier <= 0.0 {
+    *pending = 0.0;
+    return 0;
+  }
+  let delta = if scroll.discrete {
+    scroll.dy * 3.0 * cell_h
+  } else {
+    scroll.dy
+  };
+  *pending += delta * multiplier;
+  let lines = (*pending / cell_h).trunc();
+  *pending -= lines * cell_h;
+  lines as isize
+}
+
 impl App {
-  #[expect(
-    clippy::cast_possible_truncation,
-    reason = "scroll-line counts are clamped to a small range"
-  )]
   pub(super) fn on_pointer_event(
     &mut self,
     ctx: &mut dyn WindowCtx,
@@ -47,7 +69,9 @@ impl App {
     event: PointerEvent,
   ) {
     self.ensure_renderer(idx);
-    let cell_h = f64::from(self.windows[idx].metrics.height);
+    let win = &self.windows[idx];
+    let cell_h =
+      f64::from(win.metrics.height) * 120.0 / f64::from(win.scale120);
     match event {
       PointerEvent::Enter { x, y, .. } => {
         self.windows[idx].pointer_pos = (x, y);
@@ -139,16 +163,17 @@ impl App {
           self.step_tab(ctx, idx, if scroll.dy < 0.0 { -1 } else { 1 });
           return;
         }
-        let mult = self.config.mouse.scroll_multiplier.max(0.0);
-        let per = if scroll.discrete {
-          scroll.dy.abs() * 3.0
-        } else if cell_h > 0.0 {
-          scroll.dy.abs() / cell_h
-        } else {
+        let lines = scroll_lines(
+          &mut self.windows[idx].scroll_pending,
+          scroll,
+          cell_h,
+          self.config.mouse.scroll_multiplier.max(0.0),
+        );
+        if lines == 0 {
           return;
-        };
-        let lines = (per * mult).ceil().max(1.0) as isize;
-        let up = scroll.dy < 0.0;
+        }
+        let up = lines < 0;
+        let lines = lines.saturating_abs();
         if self.mouse_reporting(idx) {
           let code = if up { 64 } else { 65 };
           for _ in 0..lines.clamp(1, 8) {
@@ -597,5 +622,55 @@ impl App {
       ctx.cancel_timer(token);
     }
     self.windows[idx].touch = None;
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{Scroll, scroll_lines};
+
+  fn smooth(dy: f64) -> Scroll {
+    Scroll {
+      dx: 0.0,
+      dy,
+      discrete: false,
+    }
+  }
+
+  #[test]
+  fn smooth_scroll_is_independent_of_event_fragmentation() {
+    for direction in [-1.0, 1.0] {
+      let mut pending = 0.0;
+      let fragmented: isize = (0..42)
+        .map(|_| scroll_lines(&mut pending, smooth(direction * 0.5), 21.0, 1.0))
+        .sum();
+      let whole = scroll_lines(&mut 0.0, smooth(direction * 21.0), 21.0, 1.0);
+      assert_eq!(fragmented, whole);
+      assert_eq!(whole, if direction < 0.0 { -1 } else { 1 });
+      assert_eq!(pending, 0.0);
+    }
+  }
+
+  #[test]
+  fn smooth_scroll_preserves_remainders_across_direction_changes() {
+    let mut pending = 0.0;
+    assert_eq!(scroll_lines(&mut pending, smooth(25.0), 21.0, 1.0), 1);
+    assert_eq!(scroll_lines(&mut pending, smooth(-4.0), 21.0, 1.0), 0);
+    assert_eq!(scroll_lines(&mut pending, smooth(-21.0), 21.0, 1.0), -1);
+    assert_eq!(pending, 0.0);
+  }
+
+  #[test]
+  fn wheel_notches_and_disabled_scrolling_respect_multiplier() {
+    let mut pending = 0.0;
+    let wheel = Scroll {
+      discrete: true,
+      ..smooth(1.0)
+    };
+    assert_eq!(scroll_lines(&mut pending, wheel, 21.0, 1.0), 3);
+    assert_eq!(scroll_lines(&mut pending, wheel, 21.0, 2.0), 6);
+    assert_eq!(scroll_lines(&mut pending, smooth(20.0), 21.0, 1.0), 0);
+    assert_eq!(scroll_lines(&mut pending, wheel, 21.0, 0.0), 0);
+    assert_eq!(scroll_lines(&mut pending, smooth(1.0), 21.0, 1.0), 0);
   }
 }

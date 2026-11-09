@@ -269,6 +269,8 @@ struct WinState {
   bar_hovered:      bool,
   /// Smooth-scroll distance over the bar not yet turned into a tab step.
   bar_scroll:       f64,
+  /// Logical-pixel scroll distance not yet emitted as terminal lines.
+  scroll_pending:   f64,
   /// Whether the pointer is currently hidden because the user is typing.
   pointer_hidden:   bool,
   hovered_link:     Option<NonZeroU16>,
@@ -324,6 +326,7 @@ impl WinState {
       bar_pressed: None,
       bar_hovered: false,
       bar_scroll: 0.0,
+      scroll_pending: 0.0,
       pointer_hidden: false,
       hovered_link: None,
       press_cell: None,
