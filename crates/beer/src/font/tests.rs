@@ -9,6 +9,54 @@ fn fonts() -> Fonts {
 }
 
 #[test]
+fn cached_coverage_does_not_override_fontconfig_for_another_character() {
+  fn bitmap_face(library: &Library, chars: &[char]) -> Face {
+    let mut bdf = format!(
+      "STARTFONT 2.1\nFONT \
+       -beer-test-medium-r-normal--8-80-75-75-c-80-iso10646-1\nSIZE 8 75 \
+       75\nFONTBOUNDINGBOX 8 8 0 0\nSTARTPROPERTIES 4\nFONT_ASCENT \
+       8\nFONT_DESCENT 0\nCHARSET_REGISTRY \"ISO10646\"\nCHARSET_ENCODING \
+       \"1\"\nENDPROPERTIES\nCHARS {}\n",
+      chars.len()
+    );
+    for c in chars {
+      bdf.push_str(&format!(
+        "STARTCHAR U{:04X}\nENCODING {}\nSWIDTH 1000 0\nDWIDTH 8 0\nBBX 8 8 0 \
+         0\nBITMAP\nFF\n81\n81\n81\n81\n81\n81\nFF\nENDCHAR\n",
+        u32::from(*c),
+        u32::from(*c)
+      ));
+    }
+    bdf.push_str("ENDFONT\n");
+    library
+      .new_memory_face(bdf.into_bytes(), 0)
+      .expect("valid bitmap font")
+  }
+
+  let mut baseline = fonts();
+  let expected = baseline
+    .load_fallback('B')
+    .unwrap()
+    .expect("system covers ASCII");
+  let expected_path = baseline.faces[expected].path.clone();
+  let mut f = fonts();
+  f.faces[0].face = bitmap_face(&f.library, &['A']);
+  let competing_path = PathBuf::from("cached-coverage-test.bdf");
+  let competing = f.faces.len();
+  f.faces.push(FaceEntry {
+    face:  bitmap_face(&f.library, &['B', 'C']),
+    path:  competing_path.clone(),
+    index: 0,
+    hb:    None,
+  });
+  f.fallbacks.insert(competing_path, competing);
+
+  assert!(face_has_glyph(&f.faces[competing].face, 'B'));
+  let selected = f.face_for('B', Style::default()).unwrap();
+  assert_eq!(f.faces[selected].path, expected_path);
+}
+
+#[test]
 fn adjust_metrics_shifts_and_clamps() {
   let base = CellMetrics {
     width:  10,

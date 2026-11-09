@@ -274,6 +274,8 @@ pub struct Fonts {
   styled:            [Option<usize>; 4],
   /// Fallback faces resolved by coverage, deduplicated by file path.
   fallbacks:         HashMap<PathBuf, usize>,
+  /// Fontconfig's choice for each code point, independent of loaded faces.
+  fallback_matches:  LruCache<char, usize>,
   /// Glyphs keyed by `(char, style, cells)` (the common, unshaped path).
   cache:             LruCache<(char, usize, u32), Glyph>,
   /// Glyphs keyed by `(glyph index, face, style, span)` (the shaped path).
@@ -371,6 +373,7 @@ impl Fonts {
       faces: vec![regular],
       styled: [Some(0), None, None, None],
       fallbacks: HashMap::new(),
+      fallback_matches: LruCache::new(cap(GLYPH_CACHE_CAP)?),
       cache: LruCache::new(cap(GLYPH_CACHE_CAP)?),
       gcache: LruCache::new(cap(GLYPH_CACHE_CAP)?),
       shape_cache: LruCache::new(cap(SHAPE_CACHE_CAP)?),
@@ -704,7 +707,7 @@ impl Fonts {
   }
 
   /// Pick the face that should render `c`: the requested style if it has the
-  /// glyph, then regular, then known fallbacks, then a fresh fontconfig
+  /// glyph, then regular, then configured fallbacks, then a fontconfig
   /// coverage match. Falls back to the styled face (rendering `.notdef`).
   fn face_for(&mut self, c: char, style: Style) -> Result<usize, FontError> {
     let styled = self.styled_face(style)?;
@@ -720,11 +723,6 @@ impl Fonts {
     self.ensure_fallback_chain();
     for i in 0..self.fallback_chain.len() {
       let idx = self.fallback_chain[i];
-      if face_has_glyph(&self.faces[idx].face, c) {
-        return Ok(idx);
-      }
-    }
-    for &idx in self.fallbacks.values() {
       if face_has_glyph(&self.faces[idx].face, c) {
         return Ok(idx);
       }
@@ -793,6 +791,9 @@ impl Fonts {
 
   /// Ask fontconfig for a font covering `c`, load it, and remember it.
   fn load_fallback(&mut self, c: char) -> Result<Option<usize>, FontError> {
+    if let Some(&idx) = self.fallback_matches.get(&c) {
+      return Ok(Some(idx));
+    }
     let mut charset = CharSet::new(&self.fontconfig)?;
     charset.add_char(c)?;
     let mut pattern = Pattern::new(&self.fontconfig)?;
@@ -802,6 +803,7 @@ impl Fonts {
 
     let path = PathBuf::from(matched.filename()?);
     if let Some(&idx) = self.fallbacks.get(&path) {
+      self.fallback_matches.put(c, idx);
       return Ok(Some(idx));
     }
     let index = matched.face_index().unwrap_or(0);
@@ -819,6 +821,7 @@ impl Fonts {
     });
     let idx = self.faces.len() - 1;
     self.fallbacks.insert(path, idx);
+    self.fallback_matches.put(c, idx);
     Ok(Some(idx))
   }
 }
