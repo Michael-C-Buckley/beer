@@ -51,7 +51,6 @@ beer.toml.5: doc/beer.toml.5.scd
 beer-themes.7: doc/beer-themes.7.scd
 	$(SCDOC) < $< > $@
 beer.7: doc/beer.7.scd
-  pkg-config,
 	$(SCDOC) < $< > $@
 
 install: install-bin install-man install-completions install-terminfo \
