@@ -28,6 +28,9 @@ pub struct Cli {
   /// Keep the window open after the command exits.
   #[pound(long)]
   pub hold:              bool,
+  /// backwards compatibility for xdg-terminal-exec and xterm
+  #[pound(short = 'e', hidden)]
+  pub execute:           bool,
   /// Command and arguments to execute instead of the login shell.
   #[pound(trailing)]
   pub command:           Vec<String>,
