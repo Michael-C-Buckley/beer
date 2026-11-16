@@ -451,6 +451,115 @@ fn scrollback_rows_drop_trailing_padding() {
 }
 
 #[test]
+fn height_resize_moves_wrapped_rows_between_screen_and_history() {
+  let mut g = Grid::new(4, 4);
+  g.set_scrollback_cap(1);
+  g.set_prompt_mark(PromptKind::OutputStart);
+  for c in "abcdefghij".chars() {
+    g.print(c);
+  }
+  g.resize(4, 2);
+  assert_eq!(g.scrollback_text(), "abcdefghij");
+  assert_eq!(g.scroll_position().1, 1);
+  assert_eq!(g.row_text(0), "efgh");
+  assert_eq!(g.row_text(1), "ij");
+  assert_eq!(g.cursor(), (2, 1));
+
+  g.resize(4, 4);
+  assert_eq!(g.scroll_position().1, 0);
+  assert_eq!(g.row_text(0), "abcd");
+  assert_eq!(g.row_text(1), "efgh");
+  assert_eq!(g.row_text(2), "ij");
+  assert_eq!(g.cursor(), (2, 2));
+  assert_eq!(g.lines[0].prompt, Some(PromptKind::OutputStart));
+}
+
+#[test]
+fn height_resize_preserves_cursor_in_blank_screen_area() {
+  let mut g = Grid::new(8, 6);
+  for c in "abc".chars() {
+    g.print(c);
+  }
+  g.move_to(5, 3);
+  g.resize(8, 4);
+  assert_eq!(g.cursor(), (5, 3));
+  g.resize(8, 6);
+  assert_eq!(g.cursor(), (5, 3));
+  assert_eq!(g.row_text(0), "abc");
+  assert_eq!(g.scroll_position().1, 0);
+}
+
+#[test]
+fn height_resize_reflows_history_after_alternate_screen_narrows() {
+  let mut g = Grid::new(8, 2);
+  for c in "abcdefgh".chars() {
+    g.print(c);
+  }
+  g.next_line();
+  g.next_line();
+  assert_eq!(g.scrollback_text(), "abcdefgh");
+
+  g.enter_alt_screen();
+  g.resize(4, 2);
+  g.leave_alt_screen();
+  g.resize(4, 4);
+  assert_eq!(g.scrollback_text(), "abcdefgh");
+  assert_eq!(g.row_text(0), "abcd");
+  assert_eq!(g.row_text(1), "efgh");
+
+  g.resize(4, 2);
+  g.resize(4, 4);
+  assert_eq!(g.scrollback_text(), "abcdefgh");
+}
+
+#[test]
+fn height_resize_rejoins_history_after_alternate_screen_widens() {
+  let mut g = Grid::new(8, 2);
+  for c in "abcdefghij".chars() {
+    g.print(c);
+  }
+  g.next_line();
+  g.next_line();
+
+  g.enter_alt_screen();
+  g.resize(16, 2);
+  g.resize(16, 3);
+  g.leave_alt_screen();
+  g.resize(16, 5);
+  assert_eq!(g.scrollback_text(), "abcdefghij");
+  assert_eq!(g.row_text(0), "abcdefghij");
+}
+
+#[test]
+fn reflow_moves_styled_graphemes_across_history_boundary() {
+  let mut g = Grid::new(4, 2);
+  g.pen.fg = Color::Rgb(1, 2, 3);
+  g.set_prompt_mark(PromptKind::OutputStart);
+  for c in "e\u{301}abcdefghi".chars() {
+    g.print(c);
+  }
+  g.resize(3, 2);
+  assert_eq!(g.scrollback_text(), "e\u{301}abcdefghi");
+  assert_eq!(g.cursor(), (1, 1));
+  assert_eq!(g.scrollback[0].prompt, Some(PromptKind::OutputStart));
+  assert_eq!(
+    g.scrollback[0].cells[0].combining.as_deref(),
+    Some("\u{301}")
+  );
+  assert!(
+    g.scrollback
+      .iter()
+      .chain(&g.lines)
+      .flat_map(|line| &line.cells)
+      .all(|cell| cell.c == ' ' || cell.fg == Color::Rgb(1, 2, 3))
+  );
+  g.resize(12, 2);
+  assert_eq!(g.visible_text(), "e\u{301}abcdefghi");
+  assert_eq!(g.cursor(), (10, 0));
+  assert_eq!(g.lines[0].prompt, Some(PromptKind::OutputStart));
+}
+
+#[test]
 fn resize_dissolves_scaled_text_in_history_and_both_screens() {
   let mut g = Grid::new(8, 4);
   g.print_sized("X", TextSize::parse_str("s=2"));
@@ -476,6 +585,18 @@ fn resize_dissolves_scaled_text_in_history_and_both_screens() {
   assert!(g.lines.iter().flat_map(|line| &line.cells).all(|cell| {
     cell.sized.is_none() && !cell.flags.contains(Flags::SIZED_CONT)
   }));
+}
+
+#[test]
+fn same_size_resize_preserves_pending_wrap() {
+  let mut g = Grid::new(4, 2);
+  for c in "abcd".chars() {
+    g.print(c);
+  }
+  g.resize(4, 2);
+  g.print('e');
+  assert_eq!(g.row_text(0), "abcd");
+  assert_eq!(g.row_text(1), "e");
 }
 
 #[test]

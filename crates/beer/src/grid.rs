@@ -253,6 +253,8 @@ pub struct Grid {
   has_sized_runs:  bool,
   /// Lines that have scrolled off the top of the main screen, newest last.
   scrollback:      VecDeque<Line>,
+  /// History may still use a width predating an alternate-screen resize.
+  reflow_pending:  bool,
   /// How many lines the viewport is scrolled back from the live bottom.
   view_offset:     usize,
   cursor_shape:    CursorShape,
@@ -438,6 +440,7 @@ impl Grid {
       alt_saved: None,
       has_sized_runs: false,
       scrollback: VecDeque::new(),
+      reflow_pending: false,
       view_offset: 0,
       cursor_shape: CursorShape::default(),
       cursor_blink: false,
