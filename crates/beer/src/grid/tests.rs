@@ -451,6 +451,34 @@ fn scrollback_rows_drop_trailing_padding() {
 }
 
 #[test]
+fn resize_dissolves_scaled_text_in_history_and_both_screens() {
+  let mut g = Grid::new(8, 4);
+  g.print_sized("X", TextSize::parse_str("s=2"));
+  for _ in 0..4 {
+    g.next_line();
+  }
+  g.print_sized("Y", TextSize::parse_str("s=2"));
+  g.enter_alt_screen();
+  g.print_sized("Z", TextSize::parse_str("s=2"));
+  g.resize(6, 4);
+  g.leave_alt_screen();
+  assert!(
+    g.scrollback
+      .iter()
+      .chain(&g.lines)
+      .flat_map(|line| &line.cells)
+      .all(|cell| {
+        cell.sized.is_none() && !cell.flags.contains(Flags::SIZED_CONT)
+      })
+  );
+  g.print_sized("W", TextSize::parse_str("s=2"));
+  g.resize(6, 5);
+  assert!(g.lines.iter().flat_map(|line| &line.cells).all(|cell| {
+    cell.sized.is_none() && !cell.flags.contains(Flags::SIZED_CONT)
+  }));
+}
+
+#[test]
 fn scroll_region_limits_line_feed() {
   let mut g = Grid::new(4, 4);
   g.set_scroll_region(1, 2);

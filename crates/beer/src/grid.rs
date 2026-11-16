@@ -249,6 +249,8 @@ pub struct Grid {
   tabs:            Vec<bool>,
   /// Saved primary screen while the alternate screen is active.
   alt_saved:       Option<Vec<Line>>,
+  /// Whether scaled text may remain in either screen or history.
+  has_sized_runs:  bool,
   /// Lines that have scrolled off the top of the main screen, newest last.
   scrollback:      VecDeque<Line>,
   /// How many lines the viewport is scrolled back from the live bottom.
@@ -434,6 +436,7 @@ impl Grid {
       wrap_pending: false,
       tabs: default_tabs(cols),
       alt_saved: None,
+      has_sized_runs: false,
       scrollback: VecDeque::new(),
       view_offset: 0,
       cursor_shape: CursorShape::default(),
@@ -792,6 +795,7 @@ impl Grid {
     cols: usize,
     rows: usize,
   ) {
+    self.has_sized_runs = true;
     if self.wrap_pending || (self.autowrap && self.cursor.x + cols > self.cols)
     {
       self.cursor.x = 0;

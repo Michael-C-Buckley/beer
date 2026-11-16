@@ -228,6 +228,10 @@ impl Grid {
   /// before a resize, since a scaled block must not be split across a rewrap;
   /// applications using `OSC 66` repaint on resize regardless.
   pub(super) fn clear_sized_runs(&mut self) {
+    if !self.has_sized_runs {
+      return;
+    }
+    self.has_sized_runs = false;
     let strip = |line: &mut Line| {
       for cell in &mut line.cells {
         if cell.sized.take().is_some() {
