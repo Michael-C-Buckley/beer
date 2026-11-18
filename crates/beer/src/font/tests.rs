@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::{
   raster::{crop_ink, embolden, fit_outline, pack_tag},
   *,
@@ -19,13 +21,15 @@ fn cached_coverage_does_not_override_fontconfig_for_another_character() {
        \"1\"\nENDPROPERTIES\nCHARS {}\n",
       chars.len()
     );
-    for c in chars {
-      bdf.push_str(&format!(
-        "STARTCHAR U{:04X}\nENCODING {}\nSWIDTH 1000 0\nDWIDTH 8 0\nBBX 8 8 0 \
-         0\nBITMAP\nFF\n81\n81\n81\n81\n81\n81\nFF\nENDCHAR\n",
-        u32::from(*c),
-        u32::from(*c)
-      ));
+    for &c in chars {
+      let codepoint = u32::from(c);
+      writeln!(
+        bdf,
+        "STARTCHAR U{codepoint:04X}\nENCODING {codepoint}\nSWIDTH 1000 \
+         0\nDWIDTH 8 0\nBBX 8 8 0 \
+         0\nBITMAP\nFF\n81\n81\n81\n81\n81\n81\nFF\nENDCHAR"
+      )
+      .expect("writing to a String cannot fail");
     }
     bdf.push_str("ENDFONT\n");
     library

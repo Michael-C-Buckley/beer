@@ -472,9 +472,9 @@ impl Perform for Term {
 
   fn hook(&mut self, _: &Params, intermediates: &[u8], _: bool, action: char) {
     // XTGETTCAP arrives as `DCS + q <names> ST`, DECRQSS as `DCS $ q <req> ST`.
-    if action == 'q' && intermediates == [b'+'] {
+    if action == 'q' && intermediates == b"+" {
       self.xtgettcap = Some(Vec::new());
-    } else if action == 'q' && intermediates == [b'$'] {
+    } else if action == 'q' && intermediates == b"$" {
       self.decrqss = Some(Vec::new());
     }
   }

@@ -4,7 +4,7 @@
 /// name. `None` means the capability is unknown (the reply is then a negative
 /// `DCS 0 + r`).
 #[must_use]
-pub fn cap_value(name: &[u8]) -> Option<&'static str> {
+pub const fn cap_value(name: &[u8]) -> Option<&'static str> {
   match name {
     b"TN" => Some("beer"),
     b"Co" | b"colors" => Some("256"),

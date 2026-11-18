@@ -5,6 +5,10 @@ use pound::Parse;
 /// A fast, software-rendered, Wayland-native terminal emulator.
 #[derive(Debug, Parse)]
 #[pound(name = "beer")]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "each boolean is a separate command-line switch"
+)]
 pub struct Cli {
   /// Run as a daemon hosting multiple windows.
   #[pound(long)]

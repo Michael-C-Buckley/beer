@@ -114,7 +114,7 @@ pub(super) fn blit_glyph(
     ..(cell_top + m.height as i32 - baseline + glyph.top).min(gh);
   match &glyph.data {
     GlyphData::Mask(mask) => {
-      for gy in visible.clone() {
+      for gy in visible {
         for gx in 0..gw {
           let a = mask[(gy * gw + gx) as usize];
           if a != 0 {

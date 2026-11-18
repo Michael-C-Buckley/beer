@@ -71,7 +71,7 @@ fn short_scheme_at(chars: &[char], colon: usize) -> Option<(usize, usize)> {
     .then_some((start, end))
 }
 
-fn scheme_start(chars: &[char], end: usize, letters_only: bool) -> usize {
+const fn scheme_start(chars: &[char], end: usize, letters_only: bool) -> usize {
   let mut start = end;
   while start > 0 {
     let c = chars[start - 1];

@@ -445,7 +445,7 @@ impl Term {
     std::mem::take(&mut self.theme_changed)
   }
 
-  fn mark_theme_changed(&mut self) {
+  const fn mark_theme_changed(&mut self) {
     self.theme_changed = true;
   }
 

@@ -120,9 +120,7 @@ impl Canvas<'_> {
     for y in y_start..y_end {
       let row = &mut self.pixels
         [(y * self.width + x_start) * 4..(y * self.width + x_end) * 4];
-      for px in row.chunks_exact_mut(4) {
-        px.copy_from_slice(&bytes);
-      }
+      row.as_chunks_mut::<4>().0.fill(bytes);
     }
   }
 
@@ -273,7 +271,7 @@ impl Canvas<'_> {
   }
 
   /// Set a single opaque pixel.
-  pub(super) fn put(&mut self, x: i32, y: i32, c: Rgb) {
+  pub(super) const fn put(&mut self, x: i32, y: i32, c: Rgb) {
     if let Some(i) = self.index(x, y) {
       self.pixels[i] = c.2;
       self.pixels[i + 1] = c.1;

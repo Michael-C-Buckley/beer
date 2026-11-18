@@ -57,7 +57,8 @@ fn scroll_lines(
   };
   *pending += delta * multiplier;
   let lines = (*pending / cell_h).trunc();
-  *pending -= lines * cell_h;
+  let consumed = lines * cell_h;
+  *pending -= consumed;
   lines as isize
 }
 
@@ -627,6 +628,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+  use std::iter::repeat_with;
+
   use super::{Scroll, scroll_lines};
 
   fn smooth(dy: f64) -> Scroll {
@@ -641,13 +644,15 @@ mod tests {
   fn smooth_scroll_is_independent_of_event_fragmentation() {
     for direction in [-1.0, 1.0] {
       let mut pending = 0.0;
-      let fragmented: isize = (0..42)
-        .map(|_| scroll_lines(&mut pending, smooth(direction * 0.5), 21.0, 1.0))
-        .sum();
+      let fragmented: isize = repeat_with(|| {
+        scroll_lines(&mut pending, smooth(direction * 0.5), 21.0, 1.0)
+      })
+      .take(42)
+      .sum();
       let whole = scroll_lines(&mut 0.0, smooth(direction * 21.0), 21.0, 1.0);
       assert_eq!(fragmented, whole);
       assert_eq!(whole, if direction < 0.0 { -1 } else { 1 });
-      assert_eq!(pending, 0.0);
+      assert!(pending.abs() < f64::EPSILON);
     }
   }
 
@@ -657,7 +662,7 @@ mod tests {
     assert_eq!(scroll_lines(&mut pending, smooth(25.0), 21.0, 1.0), 1);
     assert_eq!(scroll_lines(&mut pending, smooth(-4.0), 21.0, 1.0), 0);
     assert_eq!(scroll_lines(&mut pending, smooth(-21.0), 21.0, 1.0), -1);
-    assert_eq!(pending, 0.0);
+    assert!(pending.abs() < f64::EPSILON);
   }
 
   #[test]

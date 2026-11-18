@@ -76,12 +76,14 @@ pub fn base64_decode(data: &[u8]) -> Option<Vec<u8>> {
 /// names arrive hex-encoded).
 #[must_use]
 pub fn decode_hex(s: &[u8]) -> Option<Vec<u8>> {
-  if s.is_empty() || !s.len().is_multiple_of(2) {
+  let (pairs, remainder) = s.as_chunks::<2>();
+  if pairs.is_empty() || !remainder.is_empty() {
     return None;
   }
 
-  s.chunks_exact(2)
-    .map(|pair| Some((hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?))
+  pairs
+    .iter()
+    .map(|&[high, low]| Some((hex_nibble(high)? << 4) | hex_nibble(low)?))
     .collect()
 }
 

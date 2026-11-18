@@ -148,9 +148,10 @@ fn powerline_slants_tile_and_antialias() {
         metrics,
         Rgb(255, 255, 255)
       ));
-      assert!(pixels.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
+      let (bgra, _) = pixels.as_chunks::<4>();
+      assert!(bgra.iter().any(|p| p[3] > 0 && p[3] < 255));
       // White over transparent must retain coverage in every channel.
-      assert!(pixels.chunks_exact(4).all(|p| p == [p[3]; 4]));
+      assert!(bgra.iter().all(|p| *p == [p[3]; 4]));
       buffers.push(pixels);
     }
     // Opposite triangles cover the entire cell without gaps or overlaps.

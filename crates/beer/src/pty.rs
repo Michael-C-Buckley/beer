@@ -5,12 +5,14 @@ use std::{
   ffi::{OsStr, OsString},
   fs,
   io,
+  mem::zeroed,
   os::{
     fd::{AsFd, OwnedFd},
     unix::process::CommandExt,
   },
   path::Path,
   process::{Child, Command, ExitStatus, Stdio},
+  ptr::null_mut,
 };
 
 use misstep::ResultExt as _;
@@ -161,11 +163,11 @@ impl Pty {
     // the child before exec. `ctty` is a valid fd captured by move.
     unsafe {
       cmd.pre_exec(move || {
-        let mut mask = std::mem::zeroed();
-        if libc::sigemptyset(&mut mask) != 0 {
+        let mut mask = zeroed();
+        if libc::sigemptyset(&raw mut mask) != 0 {
           return Err(io::Error::last_os_error());
         }
-        if libc::sigprocmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut())
+        if libc::sigprocmask(libc::SIG_SETMASK, &raw const mask, null_mut())
           != 0
         {
           return Err(io::Error::last_os_error());
@@ -367,18 +369,18 @@ mod tests {
 
     // Block SIGINT in this thread to model calloop::signals::Signals.
     // SAFETY: `previous` is initialized by the first `sigprocmask` call.
-    let (mut blocked, mut previous) = unsafe {
-      (
-        std::mem::zeroed::<libc::sigset_t>(),
-        std::mem::zeroed::<libc::sigset_t>(),
-      )
-    };
+    let (mut blocked, mut previous): (libc::sigset_t, libc::sigset_t) =
+      unsafe { (zeroed(), zeroed()) };
     // SAFETY: `blocked` is valid storage for these libc calls.
     unsafe {
-      assert_eq!(libc::sigemptyset(&mut blocked), 0);
-      assert_eq!(libc::sigaddset(&mut blocked, libc::SIGINT), 0);
+      assert_eq!(libc::sigemptyset(&raw mut blocked), 0);
+      assert_eq!(libc::sigaddset(&raw mut blocked, libc::SIGINT), 0);
       assert_eq!(
-        libc::sigprocmask(libc::SIG_BLOCK, &blocked, &mut previous),
+        libc::sigprocmask(
+          libc::SIG_BLOCK,
+          &raw const blocked,
+          &raw mut previous,
+        ),
         0
       );
     }
@@ -402,7 +404,7 @@ mod tests {
 
     // SAFETY: restore the mask captured before the test changed it.
     let restored = unsafe {
-      libc::sigprocmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut())
+      libc::sigprocmask(libc::SIG_SETMASK, &raw const previous, null_mut())
     };
     assert_eq!(restored, 0);
 

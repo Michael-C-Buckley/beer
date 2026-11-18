@@ -58,7 +58,7 @@ pub(super) fn decode(
         return Err("EINVAL: RGB data smaller than s*v*3".into());
       }
       let mut rgba = Vec::with_capacity(pixels * 4);
-      for chunk in bytes[..want].chunks_exact(3) {
+      for chunk in bytes[..want].as_chunks::<3>().0 {
         rgba.extend_from_slice(chunk);
         rgba.push(0xFF);
       }
