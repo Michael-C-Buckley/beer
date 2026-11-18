@@ -7,6 +7,7 @@ use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, Modifiers};
 /// Encode a key press into bytes for the PTY in the legacy xterm/VT form, or
 /// `None` if it produces no input. `app_cursor` selects the SS3 cursor-key form
 /// (DECCKM); `app_keypad` selects the SS3 keypad form (DECKPAM).
+/// Num Lock keeps the keypad in numeric mode even when DECKPAM is set.
 #[must_use]
 pub fn encode(
   event: &KeyEvent,
@@ -14,6 +15,7 @@ pub fn encode(
   app_cursor: bool,
   app_keypad: bool,
 ) -> Option<Vec<u8>> {
+  let app_keypad = app_keypad && !mods.num_lock;
   let seq = match keypad_alias(event.keysym) {
     Keysym::KP_Enter if app_keypad => ss3(b'M'),
     Keysym::Return | Keysym::KP_Enter => prefix_alt(b"\r", mods),
@@ -573,12 +575,54 @@ mod tests {
       Some(b"\x1bOu".to_vec())
     );
     assert_eq!(
+      encode(&key(Keysym::KP_Add, Some("+")), NONE, false, true),
+      Some(b"\x1bOk".to_vec())
+    );
+    assert_eq!(
       encode(&key(Keysym::KP_Enter, None), NONE, false, true),
       Some(b"\x1bOM".to_vec())
     );
     // KP_Enter is a plain carriage return outside application mode.
     assert_eq!(
       encode(&key(Keysym::KP_Enter, None), NONE, false, false),
+      Some(b"\r".to_vec())
+    );
+  }
+
+  #[test]
+  fn num_lock_overrides_application_keypad_mode() {
+    let num_lock = Modifiers {
+      num_lock: true,
+      ..NONE
+    };
+    for (keysym, text) in [
+      (Keysym::KP_0, "0"),
+      (Keysym::KP_1, "1"),
+      (Keysym::KP_2, "2"),
+      (Keysym::KP_3, "3"),
+      (Keysym::KP_4, "4"),
+      (Keysym::KP_5, "5"),
+      (Keysym::KP_6, "6"),
+      (Keysym::KP_7, "7"),
+      (Keysym::KP_8, "8"),
+      (Keysym::KP_9, "9"),
+      (Keysym::KP_Decimal, "."),
+      (Keysym::KP_Separator, ","),
+      (Keysym::KP_Add, "+"),
+      (Keysym::KP_Subtract, "-"),
+      (Keysym::KP_Multiply, "*"),
+      (Keysym::KP_Divide, "/"),
+      (Keysym::KP_Equal, "="),
+    ] {
+      let event = key(keysym, Some(text));
+      assert_eq!(
+        encode(&event, num_lock, false, true).as_deref(),
+        Some(text.as_bytes()),
+        "keypad {text}",
+      );
+    }
+    assert_eq!(
+      encode(&key(Keysym::KP_Enter, None), num_lock, false, true),
       Some(b"\r".to_vec())
     );
   }
