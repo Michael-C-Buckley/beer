@@ -1,6 +1,10 @@
 //! PTY session lifecycle.
 
-use std::{mem, os::fd::AsRawFd as _, time::Duration};
+use std::{
+  mem,
+  os::fd::AsRawFd as _,
+  time::{Duration, Instant},
+};
 
 use beer_window::{WindowCtx, WindowId};
 
@@ -22,6 +26,8 @@ use crate::{
   theme::Theme,
   vt::{Progress, Term},
 };
+
+const PTY_READ_BUDGET: Duration = Duration::from_millis(4);
 
 impl App {
   /// Size a freshly created window to the configured `initial-cols`/
@@ -127,14 +133,12 @@ impl App {
   ) {
     let cell = self.windows[widx].metrics;
     let mut buf = [0u8; 4096];
-    // Drain everything the shell has queued before repainting, so a redraw the
-    // application emits as one burst (e.g. a graphics frame swap) is never
-    // shown half-applied. Each read follows a zero-timeout poll so the
-    // blocking master never stalls the loop; the loop ends the moment no more
-    // bytes are waiting, and a later arrival re-fires this level-triggered
-    // source.
+    // Coalesce short output bursts without starving input and repainting
+    // when output is continuous. The level-triggered watch will fire again
+    // if bytes remain unread.
+    let deadline = Instant::now() + PTY_READ_BUDGET;
     let mut fed = false;
-    loop {
+    while Instant::now() < deadline {
       let res = {
         let Some(session) = self.windows[widx].tabs[tidx].session.as_ref()
         else {
