@@ -127,6 +127,12 @@ impl Chord {
     {
       return false;
     }
+    if self.key == event.keysym {
+      return true;
+    }
+    if self.key.is_keypad_key() {
+      return false;
+    }
     let keypad = matches!(
       (self.key, event.keysym),
       (Keysym::Page_Up, Keysym::KP_Prior)
@@ -146,7 +152,6 @@ impl Chord {
       && matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab);
     keypad
       || tabbed
-      || event.keysym == self.key
       || matches!(
           (self.key.key_char(), event.keysym.key_char()),
           (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b)
@@ -305,20 +310,12 @@ impl Bindings {
 
   /// The action bound to this key event, if any.
   pub fn action(&self, event: &KeyEvent, mods: Modifiers) -> Option<Action> {
-    self
-      .keys
-      .iter()
-      .find(|(c, _)| c.matches(event, mods))
-      .map(|(_, a)| *a)
+    key_binding(&self.keys, event, mods).copied()
   }
 
   /// The literal bytes bound to this key event, if any.
   pub fn text(&self, event: &KeyEvent, mods: Modifiers) -> Option<&[u8]> {
-    self
-      .text
-      .iter()
-      .find(|(c, _)| c.matches(event, mods))
-      .map(|(_, t)| t.as_slice())
+    key_binding(&self.text, event, mods).map(Vec::as_slice)
   }
 
   /// The action bound to this mouse button + modifiers, if any.
@@ -333,6 +330,24 @@ impl Bindings {
       .find(|(c, _)| c.matches(button, mods))
       .map(|(_, a)| *a)
   }
+}
+
+fn key_binding<'a, T>(
+  bindings: &'a [(Chord, T)],
+  event: &KeyEvent,
+  mods: Modifiers,
+) -> Option<&'a T> {
+  let mut fallback = None;
+  for (chord, value) in bindings {
+    if chord.matches(event, mods) {
+      // An explicitly named keypad key takes precedence over an alias.
+      if !event.keysym.is_keypad_key() || chord.key == event.keysym {
+        return Some(value);
+      }
+      fallback = fallback.or(Some(value));
+    }
+  }
+  fallback
 }
 
 /// Built-in default key bindings (chord, action name).
@@ -420,6 +435,51 @@ fn keysym_from_token(token: &str) -> Option<Keysym> {
     "F10" => Keysym::F10,
     "F11" => Keysym::F11,
     "F12" => Keysym::F12,
+
+    // Keypad digits.
+    "KP_0" => Keysym::KP_0,
+    "KP_1" => Keysym::KP_1,
+    "KP_2" => Keysym::KP_2,
+    "KP_3" => Keysym::KP_3,
+    "KP_4" => Keysym::KP_4,
+    "KP_5" => Keysym::KP_5,
+    "KP_6" => Keysym::KP_6,
+    "KP_7" => Keysym::KP_7,
+    "KP_8" => Keysym::KP_8,
+    "KP_9" => Keysym::KP_9,
+
+    // Keypad operators, punctuation and Enter.
+    "KP_Add" => Keysym::KP_Add,
+    "KP_Subtract" => Keysym::KP_Subtract,
+    "KP_Multiply" => Keysym::KP_Multiply,
+    "KP_Divide" => Keysym::KP_Divide,
+    "KP_Decimal" => Keysym::KP_Decimal,
+    "KP_Equal" => Keysym::KP_Equal,
+    "KP_Separator" => Keysym::KP_Separator,
+    "KP_Enter" => Keysym::KP_Enter,
+
+    // Keypad arrows.
+    "KP_Left" => Keysym::KP_Left,
+    "KP_Right" => Keysym::KP_Right,
+    "KP_Up" => Keysym::KP_Up,
+    "KP_Down" => Keysym::KP_Down,
+
+    // Keypad navigation and editing.
+    "KP_Home" => Keysym::KP_Home,
+    "KP_End" => Keysym::KP_End,
+    "KP_Begin" => Keysym::KP_Begin,
+    "KP_Insert" => Keysym::KP_Insert,
+    "KP_Delete" => Keysym::KP_Delete,
+    "KP_Page_Up" | "KP_Prior" => Keysym::KP_Prior,
+    "KP_Page_Down" | "KP_Next" => Keysym::KP_Next,
+
+    // Other keypad keys.
+    "KP_Space" => Keysym::KP_Space,
+    "KP_Tab" => Keysym::KP_Tab,
+    "KP_F1" => Keysym::KP_F1,
+    "KP_F2" => Keysym::KP_F2,
+    "KP_F3" => Keysym::KP_F3,
+    "KP_F4" => Keysym::KP_F4,
     other => {
       tracing::warn!("unknown key name {other:?} in binding");
       return None;
@@ -520,6 +580,33 @@ mod tests {
       b.action(&key(Keysym::KP_Next), shift),
       Some(Action::ScrollPageDown)
     );
+  }
+
+  #[test]
+  fn keypad_bindings_override_aliases() {
+    let bindings = Bindings::from_config(
+      &HashMap::from([("Shift+KP_Page_Up".into(), "scrollback-top".into())]),
+      &HashMap::from([("KP_1".into(), "keypad".into())]),
+      &HashMap::new(),
+      false,
+    );
+    let shift = Modifiers {
+      shift: true,
+      ..NONE
+    };
+    assert_eq!(
+      bindings.action(&key(Keysym::KP_Prior), shift),
+      Some(Action::ScrollTop)
+    );
+    assert_eq!(
+      bindings.action(&key(Keysym::Page_Up), shift),
+      Some(Action::ScrollPageUp)
+    );
+    assert_eq!(
+      bindings.text(&key(Keysym::KP_1), NONE),
+      Some(b"keypad".as_slice())
+    );
+    assert_eq!(bindings.text(&key(Keysym::_1), NONE), None);
   }
 
   #[test]

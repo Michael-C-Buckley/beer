@@ -14,7 +14,7 @@ pub fn encode(
   app_cursor: bool,
   app_keypad: bool,
 ) -> Option<Vec<u8>> {
-  let seq = match event.keysym {
+  let seq = match keypad_alias(event.keysym) {
     Keysym::KP_Enter if app_keypad => ss3(b'M'),
     Keysym::Return | Keysym::KP_Enter => prefix_alt(b"\r", mods),
     Keysym::BackSpace => {
@@ -30,6 +30,7 @@ pub fn encode(
     Keysym::Left => csi_letter(b'D', mods, app_cursor),
     Keysym::Home => csi_letter(b'H', mods, app_cursor),
     Keysym::End => csi_letter(b'F', mods, app_cursor),
+    Keysym::KP_Begin => csi_letter(b'E', mods, app_cursor),
 
     Keysym::Insert => csi_tilde(2, mods),
     Keysym::Delete => csi_tilde(3, mods),
@@ -83,6 +84,71 @@ pub fn encode(
   Some(seq)
 }
 
+/// Navigation, tab and function keys share their non-keypad legacy encodings.
+const fn keypad_alias(keysym: Keysym) -> Keysym {
+  match keysym {
+    Keysym::KP_Left => Keysym::Left,
+    Keysym::KP_Right => Keysym::Right,
+    Keysym::KP_Up => Keysym::Up,
+    Keysym::KP_Down => Keysym::Down,
+    Keysym::KP_Home => Keysym::Home,
+    Keysym::KP_End => Keysym::End,
+    Keysym::KP_Insert => Keysym::Insert,
+    Keysym::KP_Delete => Keysym::Delete,
+    Keysym::KP_Prior => Keysym::Page_Up,
+    Keysym::KP_Next => Keysym::Page_Down,
+    Keysym::KP_Tab => Keysym::Tab,
+    Keysym::KP_F1 => Keysym::F1,
+    Keysym::KP_F2 => Keysym::F2,
+    Keysym::KP_F3 => Keysym::F3,
+    Keysym::KP_F4 => Keysym::F4,
+    other => other,
+  }
+}
+
+/// Kitty's dedicated keypad codes; `KP_BEGIN` uses the tilde form.
+const fn kitty_keypad_code(keysym: Keysym) -> Option<(u32, u8)> {
+  let code = match keysym {
+    Keysym::KP_0 => 57399,
+    Keysym::KP_1 => 57400,
+    Keysym::KP_2 => 57401,
+    Keysym::KP_3 => 57402,
+    Keysym::KP_4 => 57403,
+    Keysym::KP_5 => 57404,
+    Keysym::KP_6 => 57405,
+    Keysym::KP_7 => 57406,
+    Keysym::KP_8 => 57407,
+    Keysym::KP_9 => 57408,
+
+    // Keypad operators, punctuation and Enter.
+    Keysym::KP_Decimal => 57409,
+    Keysym::KP_Divide => 57410,
+    Keysym::KP_Multiply => 57411,
+    Keysym::KP_Subtract => 57412,
+    Keysym::KP_Add => 57413,
+    Keysym::KP_Enter => 57414,
+    Keysym::KP_Equal => 57415,
+    Keysym::KP_Separator => 57416,
+
+    // Arrows.
+    Keysym::KP_Left => 57417,
+    Keysym::KP_Right => 57418,
+    Keysym::KP_Up => 57419,
+    Keysym::KP_Down => 57420,
+
+    // Navigation and editing.
+    Keysym::KP_Prior => 57421,
+    Keysym::KP_Next => 57422,
+    Keysym::KP_Home => 57423,
+    Keysym::KP_End => 57424,
+    Keysym::KP_Insert => 57425,
+    Keysym::KP_Delete => 57426,
+    Keysym::KP_Begin => return Some((57427, b'~')),
+    _ => return None,
+  };
+  Some((code, b'u'))
+}
+
 /// A key event's kind, for the kitty keyboard protocol's event-type sub-field.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyKind {
@@ -122,6 +188,7 @@ const fn functional(keysym: Keysym) -> Option<Func> {
     Keysym::Left => Func::Letter(b'D'),
     Keysym::Home => Func::Letter(b'H'),
     Keysym::End => Func::Letter(b'F'),
+    Keysym::KP_Begin => Func::Letter(b'E'),
     Keysym::F1 => Func::Letter(b'P'),
     Keysym::F2 => Func::Letter(b'Q'),
     // Kitty reserves CSI R for cursor-position reports.
@@ -248,11 +315,34 @@ pub fn kitty_encode(
     return Some(csi(&code.to_string(), mod_param, kind, None, b'u'));
   }
 
-  if let Some(func) = functional(event.keysym) {
+  if let Some((code, terminator)) = kitty_keypad_code(event.keysym) {
+    let text = event
+      .utf8
+      .as_deref()
+      .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
+    let disambiguate = flags & 1 != 0;
+    if report_all || (disambiguate && (text.is_none() || bits & !1 != 0)) {
+      let associated = if report_text && kind != KeyKind::Release {
+        text
+      } else {
+        None
+      };
+      return Some(csi(
+        &code.to_string(),
+        mod_param,
+        kind,
+        associated,
+        terminator,
+      ));
+    }
+  }
+
+  let keysym = keypad_alias(event.keysym);
+  if let Some(func) = functional(keysym) {
     // Enter/Tab/Backspace keep legacy bytes when unmodified and not in
     // report-all mode, so a shell stays usable.
     let legacy_special = matches!(
-      event.keysym,
+      keysym,
       Keysym::Return | Keysym::KP_Enter | Keysym::Tab | Keysym::BackSpace
     );
     if legacy_special && !report_all && bits == 0 {
@@ -261,7 +351,7 @@ pub fn kitty_encode(
       if kind == KeyKind::Release {
         return None;
       }
-      return Some(match event.keysym {
+      return Some(match keysym {
         Keysym::BackSpace => b"\x7f".to_vec(),
         Keysym::Tab => b"\t".to_vec(),
         _ => b"\r".to_vec(),
@@ -491,6 +581,87 @@ mod tests {
       encode(&key(Keysym::KP_Enter, None), NONE, false, false),
       Some(b"\r".to_vec())
     );
+  }
+
+  #[test]
+  fn keypad_navigation_codes() {
+    for (keysym, app_cursor, modifiers, expected_bytes) in [
+      (Keysym::KP_Down, false, NONE, b"\x1b[B".as_slice()),
+      (Keysym::KP_Down, true, NONE, b"\x1bOB".as_slice()),
+      (Keysym::KP_Begin, false, NONE, b"\x1b[E".as_slice()),
+      (
+        Keysym::KP_Delete,
+        false,
+        mods(true, false, false),
+        b"\x1b[3;5~".as_slice(),
+      ),
+    ] {
+      for app_keypad in [false, true] {
+        let event = key(keysym, None);
+        assert_eq!(
+          encode(&event, modifiers, app_cursor, app_keypad).as_deref(),
+          Some(expected_bytes),
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn kitty_keypad_codes_and_text() {
+    const DISAMBIGUATE: u8 = 1;
+    const REPORT_EVENTS: u8 = 1 << 1;
+    const REPORT_ALL: u8 = 1 << 3;
+    const REPORT_TEXT: u8 = 1 << 4;
+
+    for (keysym, text, flags, kind, expected_bytes) in [
+      (
+        Keysym::KP_Down,
+        None,
+        REPORT_EVENTS,
+        KeyKind::Press,
+        b"\x1b[B".as_slice(),
+      ),
+      (
+        Keysym::KP_Down,
+        None,
+        DISAMBIGUATE | REPORT_EVENTS,
+        KeyKind::Release,
+        b"\x1b[57420;1:3u".as_slice(),
+      ),
+      (
+        Keysym::KP_Begin,
+        None,
+        DISAMBIGUATE,
+        KeyKind::Press,
+        b"\x1b[57427~".as_slice(),
+      ),
+      (
+        Keysym::KP_Enter,
+        Some("\r"),
+        DISAMBIGUATE,
+        KeyKind::Press,
+        b"\x1b[57414u".as_slice(),
+      ),
+      (
+        Keysym::KP_1,
+        Some("1"),
+        DISAMBIGUATE,
+        KeyKind::Press,
+        b"1".as_slice(),
+      ),
+      (
+        Keysym::KP_1,
+        Some("1"),
+        REPORT_ALL | REPORT_TEXT,
+        KeyKind::Press,
+        b"\x1b[57400;1;49u".as_slice(),
+      ),
+    ] {
+      assert_eq!(
+        kitty_encode(&key(keysym, text), NONE, flags, kind, false).as_deref(),
+        Some(expected_bytes),
+      );
+    }
   }
 
   #[test]
