@@ -27,10 +27,10 @@ beer-wayland   = { path = "crates/beer-wayland", version = "0.14.1" }
 
 # Other dependencies
 caress = "0.3.0"
-jiff = { version = "0.2.38", default-features = false, features = [ "std" ] }
+jiff = { version = "1.0.1", default-features = false, features = [ "std" ] }
 calloop = { version = "0.14.5", features = [ "signals" ] }
 calloop-wayland-source = "0.4.1"
-flate2 = "1.1.10"
+flate2 = "1.1.11"
 flub = "0.1.0"
 fontconfig = "0.11.0"
 fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.1" }
@@ -58,7 +58,7 @@ rustix = { version = "1.1.6", features = [
 ] }
 serde = { version = "1.0.229", features = [ "derive" ] }
 serde_ignored = "0.1.14"
-toml = "1.1.8"
+toml = "1.2.1"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = [ "env-filter" ] }
 unicode-width = "0.2.3"
