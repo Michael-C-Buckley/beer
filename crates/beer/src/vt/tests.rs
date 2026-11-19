@@ -186,11 +186,26 @@ fn decscusr_and_cursor_visibility() {
   assert_eq!(t.grid().cursor_shape(), CursorShape::Beam);
   feed(&mut t, b"\x1b[0 q");
   assert_eq!(t.grid().cursor_shape(), CursorShape::Block);
+  assert!(!t.grid().cursor_blink());
 
   feed(&mut t, b"\x1b[?25l");
   assert!(!t.grid().cursor_visible());
   feed(&mut t, b"\x1b[?25h");
   assert!(t.grid().cursor_visible());
+}
+
+#[test]
+fn cursor_reset_uses_config() {
+  let mut t = Term::new(20, 1);
+  t.grid_mut()
+    .set_default_cursor_style(CursorShape::Beam, false);
+
+  for reset in [b"\x1b[0 q".as_slice(), b"\x1b[ q", b"\x1bc"] {
+    feed(&mut t, b"\x1b[1 q");
+    assert_eq!(t.grid().cursor_style_code(), 1);
+    feed(&mut t, reset);
+    assert_eq!(t.grid().cursor_style_code(), 6);
+  }
 }
 
 #[test]

@@ -257,6 +257,7 @@ pub struct Grid {
   reflow_pending:  bool,
   /// How many lines the viewport is scrolled back from the live bottom.
   view_offset:     usize,
+  cursor_default:  (CursorShape, bool),
   cursor_shape:    CursorShape,
   /// Whether the cursor shape is a blinking variant (DECSCUSR odd codes).
   cursor_blink:    bool,
@@ -442,6 +443,7 @@ impl Grid {
       scrollback: VecDeque::new(),
       reflow_pending: false,
       view_offset: 0,
+      cursor_default: (CursorShape::default(), false),
       cursor_shape: CursorShape::default(),
       cursor_blink: false,
       cursor_visible: true,
@@ -581,16 +583,28 @@ impl Grid {
     self.alt_saved.is_some()
   }
 
-  pub const fn set_cursor_shape(&mut self, shape: CursorShape) {
+  /// Apply the configured style and retain it for terminal resets.
+  pub const fn set_default_cursor_style(
+    &mut self,
+    shape: CursorShape,
+    blink: bool,
+  ) {
+    self.cursor_default = (shape, blink);
+    self.reset_cursor_style();
+  }
+
+  pub const fn reset_cursor_style(&mut self) {
+    let (shape, blink) = self.cursor_default;
+    self.set_cursor_style(shape, blink);
+  }
+
+  pub const fn set_cursor_style(&mut self, shape: CursorShape, blink: bool) {
     self.cursor_shape = shape;
+    self.cursor_blink = blink;
   }
 
   pub const fn cursor_shape(&self) -> CursorShape {
     self.cursor_shape
-  }
-
-  pub const fn set_cursor_blink(&mut self, blink: bool) {
-    self.cursor_blink = blink;
   }
 
   pub const fn cursor_blink(&self) -> bool {

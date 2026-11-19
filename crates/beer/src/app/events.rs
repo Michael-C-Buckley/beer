@@ -359,16 +359,15 @@ impl App {
     {
       self.font_size = new.main.font_size;
     }
+    let cursor_shape =
+      cursor_shape_from(new.cursor.style.as_deref()).unwrap_or_default();
     for tab in self.windows.iter_mut().flat_map(|w| &mut w.tabs) {
       if let Some(session) = tab.session.as_mut() {
         session.term.set_theme(Theme::from_config(&new.colors));
         let grid = session.term.grid_mut();
         grid.set_word_delimiters(new.main.word_delimiters.clone());
         grid.set_scrollback_cap(new.scrollback.lines);
-        if let Some(shape) = cursor_shape_from(new.cursor.style.as_deref()) {
-          grid.set_cursor_shape(shape);
-        }
-        grid.set_cursor_blink(new.cursor.blink);
+        grid.set_default_cursor_style(cursor_shape, new.cursor.blink);
       }
     }
     self.config = new;

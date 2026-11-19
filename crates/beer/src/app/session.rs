@@ -107,11 +107,11 @@ impl App {
     let grid = term.grid_mut();
     grid.set_word_delimiters(self.config.main.word_delimiters.clone());
     grid.set_scrollback_cap(self.config.scrollback.lines);
-    if let Some(shape) = cursor_shape_from(self.config.cursor.style.as_deref())
-    {
-      grid.set_cursor_shape(shape);
-    }
-    grid.set_cursor_blink(self.config.cursor.blink);
+    grid.set_default_cursor_style(
+      cursor_shape_from(self.config.cursor.style.as_deref())
+        .unwrap_or_default(),
+      self.config.cursor.blink,
+    );
     self.windows[widx].tabs[tidx].session = Some(Session {
       pty,
       parser: vte::Parser::new(),
