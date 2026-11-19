@@ -74,7 +74,8 @@ install-completions: generate
 	  $(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d/beer.fish
 
 install-terminfo:
-	$(TIC) -x -o $(TERMINFODIR) terminfo/beer.info
+	$(INSTALL) -d "$(TERMINFODIR)"
+	$(TIC) -x -o "$(TERMINFODIR)" terminfo/beer.info
 
 install-desktop:
 	$(INSTALL) -Dm644 contrib/$(APPID).desktop $(APPDIR)/$(APPID).desktop
