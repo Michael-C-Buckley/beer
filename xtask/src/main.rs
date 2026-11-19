@@ -67,6 +67,6 @@ fn man_date() -> Result<String, Box<dyn Error>> {
     Err(VarError::NotPresent) => Timestamp::now(),
     Err(error) => return Err(error.into()),
   };
-  let date = timestamp.to_zoned(TimeZone::UTC).date();
+  let date = TimeZone::UTC.to_datetime(timestamp).date();
   Ok(date.strftime("%B %-d, %Y").to_string())
 }
