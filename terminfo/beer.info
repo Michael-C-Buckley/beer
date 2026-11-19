@@ -4,4 +4,6 @@
 #   tic -x -o "$out" terminfo/beer.info
 beer|beer-256color|beer terminal emulator,
 	Tc,
+	Se=\E[0 q,
+	Ss=\E[%p1%d q,
 	use=xterm-256color,

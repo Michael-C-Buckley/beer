@@ -35,6 +35,7 @@ impl Grid {
   pub fn hard_reset(&mut self) {
     self.leave_alt_screen();
     self.reset_pen();
+
     self.top = 0;
     self.bottom = self.rows - 1;
     self.left = 0;
@@ -45,10 +46,13 @@ impl Grid {
     self.insert = false;
     self.wrap_pending = false;
     self.tabs = default_tabs(self.cols);
+
     self.cursor = Cursor::default();
     self.saved = Cursor::default();
+    self.reset_cursor_style();
     self.cursor_visible = true;
     self.cursor_color = None;
+
     self.app_cursor = false;
     self.app_keypad = false;
     self.bracketed_paste = false;
@@ -58,6 +62,7 @@ impl Grid {
     self.mouse_encoding = MouseEncoding::X10;
     self.kitty_current = 0;
     self.kitty_stack.clear();
+
     self.erase_display(2);
   }
 
