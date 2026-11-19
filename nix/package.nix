@@ -80,6 +80,7 @@ in
         install -Dm644 contrib/beer.toml "$out/share/doc/beer/beer.toml.example"
 
         wrapProgram "$out/bin/beer" \
+          --prefix TERMINFO_DIRS : "$out/share/terminfo" \
           --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [wayland libxkbcommon]}
       ''
       + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
