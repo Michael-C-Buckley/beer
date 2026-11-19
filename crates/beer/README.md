@@ -64,6 +64,22 @@ The Nix package builds the binary, terminfo entry, and man pages:
 $ nix build
 ```
 
+Beer exports `TERM=beer` to the shell or command it launches. `make install`
+installs the matching terminfo entry, the Nix package makes it available to
+child processes, and the Nix dev shell provides it for local builds. On NixOS,
+adding Beer to `environment.systemPackages` also makes the entry available
+system-wide.
+
+For a bare Cargo build, install the entry for your user from the checkout:
+
+```sh
+tic -x -o ~/.terminfo terminfo/beer.info
+```
+
+SSH passes the terminal name when allocating a PTY, so install the same entry
+on the remote host if it is missing there. If you can't install it, set
+`term = "xterm-256color"` under `[main]` in `beer.toml` for compatibility.
+
 ## Run
 
 From a Wayland session:

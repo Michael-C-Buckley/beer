@@ -259,7 +259,7 @@ and scrollback.
 ## POSIX / terminal behaviour
 
 - A real PTY pair (`rustix` `openpt`/`grantpt`/`unlockpt`), with the child's
-  `TERM` set to the configured value (default `xterm-256color`),
+  `TERM` set to the configured value (default `beer`),
   `COLORTERM=truecolor`, `TERM_PROGRAM=beer`, and a unique `KITTY_WINDOW_ID`.
   The window size stays synchronized via `TIOCSWINSZ` (`SIGWINCH` reaches the
   child).

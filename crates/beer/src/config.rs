@@ -455,7 +455,7 @@ impl Default for Main {
       thicken:            false,
       glyph_overflow:     GlyphOverflow::default(),
       subpixel:           Subpixel::None,
-      term:               "xterm-256color".to_string(),
+      term:               "beer".to_string(),
       app_id:             "dev.notashelf.beer".to_string(),
       title:              "beer".to_string(),
       maximized:          false,
@@ -652,7 +652,7 @@ mod tests {
     assert_eq!(c.main.font, "JetBrains Mono");
     assert_eq!(c.main.font_size, 14);
     // Unset keys keep defaults; unknown tables/keys are ignored.
-    assert_eq!(c.main.term, "xterm-256color");
+    assert_eq!(c.main.term, "beer");
     assert_eq!(c.scrollback.lines, 10_000);
   }
 

@@ -34,7 +34,7 @@
 # pad-y              = 2
 # server-resident    = true                   # a --server process outlives its last window
 # subpixel           = "none"                 # LCD antialiasing: none, rgb, or bgr
-# term               = "xterm-256color"       # TERM exported to the child shell
+# term               = "beer"                 # use "xterm-256color" on systems without beer terminfo
 # decorations        = "server"               # server, client, or none
 # word-delimiters    = " ,│`|:\"'()[]{}<>\t"  # unset keeps the built-in set
 

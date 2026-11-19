@@ -81,8 +81,9 @@ channel).
 	produces colour fringing. Colour glyphs (emoji) are unaffected.
 
 *term* = _string_
-	The _TERM_ value exported to the child shell. Default _xterm-256color_. The
-	bundled _beer_ terminfo entry remains available as an opt-in.
+	The _TERM_ value exported to child processes. Default _beer_, which uses
+	the bundled terminfo entry. Set this to _"xterm-256color"_ when running
+	programs on systems without the _beer_ entry, such as remote SSH hosts.
 
 *app-id* = _string_
 	Wayland _app_id_ for the toplevel, used by the compositor for grouping,

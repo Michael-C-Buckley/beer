@@ -143,7 +143,10 @@ of cells. It does not implement sixel.
 	the account's configured login shell, then falls back to _/bin/sh_.
 
 *TERM*
-	Set to the configured terminal name (default _xterm-256color_) for the child.
+	Set to _beer_ for child processes by default. Programs need the _beer_
+	terminfo entry on the machine where they run, including on SSH hosts.
+	Install the entry there or set *term* = _"xterm-256color"_ in the *[main]*
+	section of *beer.toml*(5) for compatibility.
 
 *TERM_PROGRAM*, *TERM_PROGRAM_VERSION*
 	Set to _beer_ and the running beer version.
