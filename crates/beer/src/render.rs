@@ -242,11 +242,14 @@ impl Renderer {
         .find(|(lo, hi, _)| x >= *lo && x <= *hi)
         .map(|(_, _, current)| *current)
     };
+    let selection = grid.selection_span_on(abs);
     // Focused match > selection > other match > the cell's own bg.
     let bg_at = |x: usize, cell: &Cell| {
       match match_at(x) {
         Some(true) => theme.current_match_bg,
-        _ if grid.is_selected(abs, x) => theme.selection_bg,
+        _ if selection.is_some_and(|(lo, hi)| (lo..=hi).contains(&x)) => {
+          theme.selection_bg
+        },
         Some(false) => theme.match_bg,
         None => cell_colors(cell, theme).1,
       }

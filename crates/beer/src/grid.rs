@@ -33,7 +33,7 @@ pub use beer_protocols::{
   Underline,
 };
 
-/// Per-cell style flags, packed into a `u16`.
+/// Per-cell flags, packed into a `u16`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Flags(u16);
 
@@ -53,6 +53,8 @@ impl Flags {
   pub const SIZED_CONT: Self = Self(1 << 10);
   /// SGR 6: blink at the rapid cadence rather than the normal SGR 5 cadence.
   pub const RAPID_BLINK: Self = Self(1 << 11);
+  /// An explicitly printed ASCII space, distinct from erased padding.
+  const PRINTED_SPACE: Self = Self(1 << 12);
 
   pub const fn empty() -> Self {
     Self(0)
@@ -167,6 +169,24 @@ impl Default for Cell {
   }
 }
 
+impl Cell {
+  pub(crate) fn is_wide_lead(&self) -> bool {
+    self.sized.is_none()
+      && !self.flags.contains(Flags::WIDE_CONT)
+      && self.c.width() == Some(2)
+  }
+
+  fn is_default_padding(&self) -> bool {
+    // Printed spaces matter inside a soft wrap, but must not extend a
+    // hard-broken row when trimming otherwise default padding.
+    *self
+      == Self {
+        flags: Flags(self.flags.0 & Flags::PRINTED_SPACE.0),
+        ..Self::default()
+      }
+  }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Cursor {
   x: usize,
@@ -201,7 +221,7 @@ impl Line {
       let len = self
         .cells
         .iter()
-        .rposition(|c| *c != Cell::default())
+        .rposition(|c| !c.is_default_padding())
         .map_or(0, |p| p + 1);
       self.cells.truncate(len);
       self.cells.shrink_to_fit();
@@ -716,6 +736,9 @@ impl Grid {
     cell.combining = None;
     cell.sized = None;
     cell.flags.remove(Flags::WIDE_CONT);
+    if c == ' ' {
+      cell.flags.insert(Flags::PRINTED_SPACE);
+    }
     self.lines[y].cells[x] = cell;
     self.last_base = Some((x, y));
     self.last_char = Some(c);
@@ -846,6 +869,9 @@ impl Grid {
         cell.c = if lead_cell { lead } else { ' ' };
         cell.combining = if lead_cell { marks.clone() } else { None };
         cell.flags.remove(Flags::WIDE_CONT);
+        if lead_cell && run.is_none() && lead == ' ' {
+          cell.flags.insert(Flags::PRINTED_SPACE);
+        }
         if !lead_cell {
           cell.flags.insert(Flags::SIZED_CONT);
         }

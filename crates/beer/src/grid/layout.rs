@@ -59,7 +59,7 @@ impl Grid {
     let last_content = self
       .lines
       .iter()
-      .rposition(|line| line.cells.iter().any(|c| *c != Cell::default()))
+      .rposition(|line| line.cells.iter().any(|c| !c.is_default_padding()))
       .unwrap_or(0);
     self.lines.truncate(last_content.max(self.cursor.y) + 1);
 
@@ -120,7 +120,7 @@ impl Grid {
       let trim = line
         .cells
         .iter()
-        .rposition(|c| *c != Cell::default())
+        .rposition(|c| !c.is_default_padding())
         .map_or(0, |p| p + 1);
       line.cells.truncate(trim);
       let first = new_lines.len();

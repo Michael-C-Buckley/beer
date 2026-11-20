@@ -1,4 +1,4 @@
-use super::{Flags, Grid, Point, is_word};
+use super::{Cell, Flags, Grid, Point, is_word};
 
 impl Grid {
   /// Move selection coordinates after scrollback eviction, discarding any
@@ -136,46 +136,98 @@ impl Grid {
   }
 
   /// Whether the cell at an absolute `(row, col)` falls inside the selection.
+  #[cfg(test)]
   pub fn is_selected(&self, row: usize, col: usize) -> bool {
-    if self.selection_block {
-      let Some((r0, r1, c0, c1)) = self.block_rect() else {
-        return false;
-      };
-      return row >= r0 && row <= r1 && col >= c0 && col <= c1;
-    }
-    let Some((start, end)) = self.ordered_selection() else {
-      return false;
-    };
-    if row < start.row || row > end.row {
-      return false;
-    }
-    let lo = if row == start.row { start.col } else { 0 };
-    let hi = if row == end.row { end.col } else { usize::MAX };
-    col >= lo && col <= hi
+    self
+      .selection_span_on(row)
+      .is_some_and(|(lo, hi)| (lo..=hi).contains(&col))
   }
 
-  /// The inclusive `(lo, hi)` column span selected on absolute row `row`, if
-  /// any part of that row is selected.
+  /// The inclusive `(lo, hi)` column span selected on absolute row `row`.
+  /// Linear selection skips empty tails and includes whole glyphs.
   pub fn selection_span_on(&self, row: usize) -> Option<(usize, usize)> {
     if self.selection_block {
       let (r0, r1, c0, c1) = self.block_rect()?;
       return (row >= r0 && row <= r1).then_some((c0, c1));
     }
     let (start, end) = self.ordered_selection()?;
-    if row < start.row || row > end.row {
+    self.linear_selection_span(row, start, end, true)
+  }
+
+  fn linear_selection_span(
+    &self,
+    row: usize,
+    start: Point,
+    end: Point,
+    include_vertical: bool,
+  ) -> Option<(usize, usize)> {
+    if row < start.row || row > end.row || row >= self.total_lines() {
       return None;
     }
+    let line = self.line_at_abs(row);
+    let cells = &line.cells;
+    let continuation =
+      |col| self.continuation_lead(row, cells, col, include_vertical);
+    let last = (0..cells.len()).rev().find(|&col| {
+      let lead = continuation(col).map_or(&cells[col], |(_, cell)| cell);
+      has_selection_content(lead, line.wrapped)
+    })?;
     let lo = if row == start.row { start.col } else { 0 };
-    let hi = if row == end.row {
-      end.col
+    let mut hi = if row == end.row {
+      end.col.min(last)
     } else {
-      self.abs_row(row).len().max(self.cols).saturating_sub(1)
+      last
     };
+    if lo > hi {
+      return None;
+    }
+    let lo = continuation(lo).map_or(lo, |(col, _)| col);
+    let lead = continuation(hi).map_or(hi, |(col, _)| col);
+    while hi < last && continuation(hi + 1).is_some_and(|(col, _)| col == lead)
+    {
+      hi += 1;
+    }
     Some((lo, hi))
   }
 
-  /// The selected text, with trailing blanks trimmed per line and rows joined
-  /// by newlines. `None` if there is no selection.
+  /// Resolve the base glyph of a continuation. Clipboard spans do not
+  /// count vertical continuations: they carry ink but no text of their own.
+  fn continuation_lead<'a>(
+    &'a self,
+    row: usize,
+    cells: &'a [Cell],
+    col: usize,
+    include_vertical: bool,
+  ) -> Option<(usize, &'a Cell)> {
+    let cell = &cells[col];
+    if cell.flags.contains(Flags::WIDE_CONT) {
+      let col = col.checked_sub(1)?;
+      let lead = &cells[col];
+      return lead.is_wide_lead().then_some((col, lead));
+    }
+    let sized = cell.sized.as_deref()?;
+    let (dx, dy) = (usize::from(sized.dx), usize::from(sized.dy));
+    if (dx == 0 && dy == 0) || (dy != 0 && !include_vertical) {
+      return None;
+    }
+    let lead_col = col.checked_sub(dx)?;
+    let lead_row = if dy == 0 {
+      cells
+    } else {
+      self.abs_row(row.checked_sub(dy)?)
+    };
+    let lead = lead_row.get(lead_col)?;
+    let base = lead.sized.as_deref()?;
+    (base.dx == 0
+      && base.dy == 0
+      && base.size == sized.size
+      && base.cols == sized.cols
+      && base.rows == sized.rows)
+      .then_some((lead_col, lead))
+  }
+
+  /// Copy the selected text. A linear selection joins soft wraps and omits
+  /// rows without selected text at either end, returning `None` if empty.
   pub fn selection_text(&self) -> Option<String> {
     if self.selection_block {
       let (r0, r1, c0, c1) = self.block_rect()?;
@@ -190,25 +242,34 @@ impl Grid {
     }
     let (start, end) = self.ordered_selection()?;
     let mut out = String::new();
-    for row in start.row..=end.row {
-      let line = self.abs_row(row);
-      let lo = if row == start.row { start.col } else { 0 };
-      let hi = if row == end.row {
-        (end.col + 1).min(line.len())
-      } else {
-        line.len()
-      };
-      let text = self.row_slice_text(row, lo, hi);
-      if row != end.row && self.line_at_abs(row).wrapped {
-        out.push_str(&text);
-      } else {
-        out.push_str(text.trim_end());
+    // Keep internal hard breaks, but discard everything after the last row
+    // that contributed selected text.
+    let mut last_text_end = 0;
+    let mut logical_line_start = 0;
+    let end_row = end.row.saturating_add(1).min(self.total_lines());
+    for row in start.row..end_row {
+      let line = self.line_at_abs(row);
+      if let Some((lo, hi)) = self.linear_selection_span(row, start, end, false)
+      {
+        let before = out.len();
+        append_cells(&mut out, &line.cells[lo..=hi]);
+        if let Some(last) = out.as_bytes()[before..]
+          .iter()
+          .rposition(|&byte| byte != b' ')
+        {
+          last_text_end = before + last + 1;
+        }
       }
-      if row != end.row && !self.line_at_abs(row).wrapped {
-        out.push('\n');
+      if !line.wrapped {
+        out.truncate(last_text_end.max(logical_line_start));
+        if last_text_end != 0 {
+          out.push('\n');
+        }
+        logical_line_start = out.len();
       }
     }
-    Some(out)
+    out.truncate(last_text_end);
+    (!out.is_empty()).then_some(out)
   }
 
   /// The characters of an absolute row in `[from, to)`, skipping wide and
@@ -221,25 +282,50 @@ impl Grid {
     to: usize,
   ) -> String {
     let mut out = String::new();
-    for cell in self
-      .abs_row(row)
-      .get(from..to.min(self.abs_row(row).len()))
-      .unwrap_or(&[])
-      .iter()
-      .filter(|c| {
-        !c.flags.contains(Flags::WIDE_CONT)
-          && !c.flags.contains(Flags::SIZED_CONT)
-      })
-    {
-      if let Some(run) = cell.sized.as_ref().and_then(|s| s.run.as_ref()) {
-        out.push_str(run);
-        continue;
-      }
-      out.push(cell.c);
-      if let Some(marks) = &cell.combining {
-        out.push_str(marks);
-      }
-    }
+    let cells = self.abs_row(row);
+    append_cells(
+      &mut out,
+      cells.get(from..to.min(cells.len())).unwrap_or(&[]),
+    );
     out
+  }
+}
+
+fn has_selection_content(cell: &Cell, wrapped: bool) -> bool {
+  if cell.flags.contains(Flags::WIDE_CONT)
+    || cell.flags.contains(Flags::SIZED_CONT)
+  {
+    return false;
+  }
+  // Written spaces can be interior to a logical line across a soft wrap;
+  // erased cells (including BCE and other styled blanks) never extend it.
+  cell.c != ' '
+    || cell.combining.is_some()
+    || (wrapped && cell.flags.contains(Flags::PRINTED_SPACE))
+    || cell
+      .sized
+      .as_ref()
+      .and_then(|s| s.run.as_deref())
+      .is_some_and(|run| {
+        if wrapped {
+          !run.is_empty()
+        } else {
+          run.bytes().any(|b| b != b' ')
+        }
+      })
+}
+
+fn append_cells(out: &mut String, cells: &[Cell]) {
+  for cell in cells.iter().filter(|c| {
+    !c.flags.contains(Flags::WIDE_CONT) && !c.flags.contains(Flags::SIZED_CONT)
+  }) {
+    if let Some(run) = cell.sized.as_ref().and_then(|s| s.run.as_ref()) {
+      out.push_str(run);
+      continue;
+    }
+    out.push(cell.c);
+    if let Some(marks) = &cell.combining {
+      out.push_str(marks);
+    }
   }
 }

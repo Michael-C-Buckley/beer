@@ -263,15 +263,29 @@ fn sized_scale_lays_out_a_block_and_advances() {
 }
 
 #[test]
+fn scaled_selection_spans_rows_without_duplicate_text() {
+  let (top_row, bottom_row) = (0, 1);
+  let (left_col, right_col) = (0, 1);
+  let mut grid = Grid::new(8, 2);
+  grid.print_sized("X", TextSize::parse_str("s=2"));
+  grid.start_selection(top_row, right_col);
+  grid.extend_selection(bottom_row, left_col);
+  let glyph_span = Some((left_col, right_col));
+  assert_eq!(grid.selection_span_on(top_row), glyph_span);
+  assert_eq!(grid.selection_span_on(bottom_row), glyph_span);
+  assert_eq!(grid.selection_text().as_deref(), Some("X"));
+}
+
+#[test]
 fn sized_packed_run_round_trips_as_text() {
-  // `w=1` packs the whole run into one cell; selection yields it whole.
+  // A packed run is indivisible, even if only its continuation was hit.
   let mut g = Grid::new(8, 2);
-  g.print_sized("ab", TextSize::parse_str("n=1:d=2:w=1"));
+  g.print_sized("ab", TextSize::parse_str("n=1:d=2:w=2"));
   assert!(g.cell(0, 0).sized.as_ref().unwrap().run.is_some());
-  g.start_selection(0, 0);
-  g.extend_selection(0, 0);
+  g.start_selection(0, 1);
+  assert_eq!(g.selection_span_on(0), Some((0, 1)));
   assert_eq!(g.selection_text().as_deref(), Some("ab"));
-  assert_eq!(g.cursor(), (1, 0));
+  assert_eq!(g.cursor(), (2, 0));
 }
 
 #[test]
@@ -356,6 +370,148 @@ fn selection_extracts_text_across_rows() {
   assert!(g.is_selected(1, 0));
   assert!(!g.is_selected(1, 2));
   assert_eq!(g.selection_text().as_deref(), Some("cd\nef"));
+}
+
+#[test]
+fn reverse_selection_skips_padding_but_keeps_blank_lines() {
+  let mut grid = Grid::new(8, 5);
+  let (preamble_row, indented_row, gap_row, last_text_row, tail_row) =
+    (0, 1, 2, 3, 4);
+  let first_col = 0;
+  grid.pen.bg = Color::Rgb(1, 2, 3);
+  grid.erase_display(2); // Give the padding a background color.
+  for (row, text) in [
+    (preamble_row, "pre"),
+    (indented_row, "  a  b  "),
+    (last_text_row, " c d"),
+  ] {
+    grid.move_to(first_col, row);
+    for glyph in text.chars() {
+      grid.print(glyph);
+    }
+  }
+
+  let padding_col = 7;
+  grid.start_selection(tail_row, padding_col);
+  let preamble_tail_col = 5;
+  grid.extend_selection(preamble_row, preamble_tail_col);
+  assert_eq!(grid.selection_span_on(preamble_row), None);
+  assert_eq!(grid.selection_span_on(indented_row), Some((first_col, 5)));
+  assert_eq!(grid.selection_span_on(gap_row), None);
+  assert_eq!(grid.selection_span_on(last_text_row), Some((first_col, 3)));
+  assert_eq!(grid.selection_span_on(tail_row), None);
+  assert_eq!(grid.selection_text().as_deref(), Some("  a  b\n\n c d"));
+
+  grid.start_selection(gap_row, first_col);
+  grid.extend_selection(gap_row, padding_col);
+  assert_eq!(grid.selection_span_on(gap_row), None);
+  assert_eq!(grid.selection_text(), None);
+
+  let indent_end = 1;
+  grid.start_selection(indented_row, first_col);
+  grid.extend_selection(indented_row, indent_end);
+  assert_eq!(grid.selection_text(), None);
+
+  grid.start_selection(preamble_row, first_col);
+  grid.extend_selection(indented_row, indent_end);
+  assert_eq!(grid.selection_text().as_deref(), Some("pre"));
+}
+
+#[test]
+fn linear_selection_keeps_wide_and_combining_glyphs_whole() {
+  let mut grid = Grid::new(8, 2);
+  let (text_row, overwrite_row) = (0, 1);
+  let (wide_col, continuation_col, combining_col) = (1, 2, 3);
+  for glyph in "x界 \u{301}".chars() {
+    grid.print(glyph);
+  }
+  for col in [wide_col, continuation_col] {
+    grid.start_selection(text_row, col);
+    assert_eq!(
+      grid.selection_span_on(text_row),
+      Some((wide_col, continuation_col))
+    );
+    assert_eq!(grid.selection_text().as_deref(), Some("界"));
+  }
+  let padding_col = 7;
+  grid.start_selection(text_row, padding_col);
+  grid.extend_selection(text_row, continuation_col);
+  assert_eq!(
+    grid.selection_span_on(text_row),
+    Some((wide_col, combining_col))
+  );
+  assert_eq!(grid.selection_text().as_deref(), Some("界 \u{301}"));
+
+  let overwrite_col = 0;
+  grid.move_to(overwrite_col, overwrite_row);
+  grid.print('界');
+  grid.move_to(overwrite_col, overwrite_row);
+  grid.print('a'); // Leaves the old continuation behind.
+  grid.select_line(overwrite_row);
+  assert_eq!(
+    grid.selection_span_on(overwrite_row),
+    Some((overwrite_col, overwrite_col))
+  );
+  assert_eq!(grid.selection_text().as_deref(), Some("a"));
+}
+
+#[test]
+fn copying_soft_wraps_keeps_written_spaces_but_skips_padding() {
+  let mut grid = Grid::new(4, 3);
+  let (space_row, early_wrap_row, wide_row) = (0, 1, 2);
+  let (first_col, row_end) = (0, 3);
+  for glyph in "ab  xyz界x".chars() {
+    grid.print(glyph);
+  }
+  grid.start_selection(space_row, first_col);
+  grid.extend_selection(wide_row, row_end);
+  assert_eq!(
+    grid.selection_span_on(space_row),
+    Some((first_col, row_end))
+  );
+  let last_text_col = 2;
+  assert_eq!(
+    grid.selection_span_on(early_wrap_row),
+    Some((first_col, last_text_col))
+  );
+  assert_eq!(
+    grid.selection_span_on(wide_row),
+    Some((first_col, last_text_col))
+  );
+  assert_eq!(grid.selection_text().as_deref(), Some("ab  xyz界x"));
+}
+
+#[test]
+fn copying_a_soft_wrap_preserves_leading_indentation() {
+  let mut grid = Grid::new(4, 2);
+  let (indent_row, text_row, first_col) = (0, 1, 0);
+  for glyph in "    x".chars() {
+    grid.print(glyph);
+  }
+  grid.start_selection(indent_row, first_col);
+  grid.extend_selection(text_row, first_col);
+  assert_eq!(grid.selection_text().as_deref(), Some("    x"));
+}
+
+#[test]
+fn copying_hard_breaks_trims_padding_without_dropping_blank_lines() {
+  let mut grid = Grid::new(4, 8);
+  let (leading_blank, first_text, interior_blank, indented_text) = (0, 2, 4, 6);
+  let first_col = 0;
+  for (row, text) in [
+    (leading_blank, "        "),
+    (first_text, "a    "),
+    (interior_blank, "        "),
+    (indented_text, "    x"),
+  ] {
+    grid.move_to(first_col, row);
+    for glyph in text.chars() {
+      grid.print(glyph);
+    }
+  }
+  grid.start_selection(leading_blank, first_col);
+  grid.extend_selection(indented_text + 1, first_col);
+  assert_eq!(grid.selection_text().as_deref(), Some("a\n\n    x"));
 }
 
 #[test]
