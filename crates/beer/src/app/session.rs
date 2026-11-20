@@ -1,6 +1,7 @@
 //! PTY session lifecycle.
 
 use std::{
+  collections::VecDeque,
   mem,
   os::fd::AsRawFd as _,
   time::{Duration, Instant},
@@ -18,9 +19,7 @@ use super::{
   cursor_shape_from,
   logical_at,
   phys_at,
-  readable_now,
   status_code,
-  write_all,
 };
 use crate::{
   ipc,
@@ -30,6 +29,8 @@ use crate::{
 };
 
 const PTY_READ_BUDGET: Duration = Duration::from_millis(4);
+/// Leave room for a complete clipboard transfer and its escape markers.
+const MAX_PENDING_INPUT: usize = 32 * 1024 * 1024;
 
 impl App {
   /// Size a freshly created window to the configured `initial-cols`/
@@ -114,11 +115,14 @@ impl App {
         .unwrap_or_default(),
       self.config.cursor.blink,
     );
+    let write_token = self.alloc_token();
     self.windows[widx].tabs[tidx].session = Some(Session {
       pty,
       parser: vte::Parser::new(),
       term,
       cell,
+      input: VecDeque::new(),
+      write_token: Some(write_token),
     });
     self.update_activity_timers(ctx);
   }
@@ -195,9 +199,6 @@ impl App {
         else {
           return false;
         };
-        if !readable_now(session.pty.master()) {
-          break;
-        }
         rustix::io::read(session.pty.master(), &mut buf)
       };
       let n = match res {
@@ -247,8 +248,11 @@ impl App {
   ) {
     let tab = &mut self.windows[widx].tabs[tidx];
     if tab.hold {
-      tab.end_sync(ctx);
       ctx.unwatch(tab.pty_token);
+      if let Some(session) = tab.session.as_mut() {
+        session.stop_input(ctx);
+      }
+      tab.end_sync(ctx);
       tab.held_exit = Some(code);
       self.windows[widx].needs_draw = true;
       return;
@@ -315,10 +319,7 @@ impl App {
       let Some(session) = tab.session.as_mut() else {
         return;
       };
-      let reply = session.term.take_response();
-      if !reply.is_empty() {
-        let _ = write_all(session.pty.master(), &reply);
-      }
+      session.send_response(ctx);
       let new_title = match session.term.progress() {
         Some(Progress::Normal(percent)) => {
           format!("{percent}% - {}", session.term.title().unwrap_or("beer"))
@@ -406,7 +407,7 @@ impl App {
     }
     self.after_switch(ctx, widx);
     if was_active && self.windows[widx].focused {
-      self.report_focus(widx, true);
+      self.report_focus(ctx, widx, true);
     }
   }
 
@@ -457,6 +458,90 @@ impl Session {
     self.cell == size.cell
       && self.term.grid().cols() == usize::from(size.cols)
       && self.term.grid().rows() == usize::from(size.rows)
+  }
+
+  fn send_response(&mut self, ctx: &mut dyn WindowCtx) {
+    let reply = self.term.take_response();
+    if !reply.is_empty() {
+      self.send_input(ctx, &[&reply]);
+    }
+  }
+
+  /// Keep an input event intact when rejecting it under sustained backpressure.
+  pub(super) fn send_input(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    mut chunks: &[&[u8]],
+  ) {
+    let Some(token) = self.write_token else {
+      return;
+    };
+    let demand = chunks
+      .iter()
+      .fold(self.input.len(), |n, chunk| n.saturating_add(chunk.len()));
+    if demand > MAX_PENDING_INPUT {
+      tracing::debug!("pty input queue full; discarding new input");
+      return;
+    }
+    let was_empty = self.input.is_empty();
+    if was_empty {
+      while let Some((&first, rest)) = chunks.split_first() {
+        chunks = rest;
+        if first.is_empty() {
+          continue;
+        }
+        match self.pty.try_write(first) {
+          Ok(n) if n == first.len() => {},
+          Ok(n) => {
+            self.input.extend(&first[n..]);
+            break;
+          },
+          Err(err) => {
+            tracing::debug!("write to pty: {err}");
+            return;
+          },
+        }
+      }
+    }
+    for chunk in chunks {
+      self.input.extend(*chunk);
+    }
+    if was_empty
+      && !self.input.is_empty()
+      && !ctx.watch_writable(self.pty.master().as_raw_fd(), token)
+    {
+      self.input = VecDeque::new();
+    }
+  }
+
+  pub(super) fn flush_input(&mut self, ctx: &mut dyn WindowCtx) {
+    let Some(token) = self.write_token else {
+      return;
+    };
+    if !self.input.is_empty() {
+      match self.pty.try_write(self.input.as_slices().0) {
+        Ok(n) => {
+          self.input.drain(..n);
+        },
+        Err(err) => {
+          tracing::debug!("write to pty: {err}");
+          self.input.clear();
+        },
+      }
+    }
+    if self.input.is_empty() {
+      ctx.unwatch(token);
+      if self.input.capacity() > 64 * 1024 {
+        self.input = VecDeque::new();
+      }
+    }
+  }
+
+  fn stop_input(&mut self, ctx: &mut dyn WindowCtx) {
+    if let Some(token) = self.write_token.take() {
+      ctx.unwatch(token);
+    }
+    self.input = VecDeque::new();
   }
 }
 
@@ -528,6 +613,9 @@ fn release_tab(ctx: &mut dyn WindowCtx, mut tab: Tab, code: u8) {
   {
     ctx.unwatch(tok);
     ctx.cancel_timer(tok);
+  }
+  if let Some(session) = tab.session.as_mut() {
+    session.stop_input(ctx);
   }
   if let Some(client) = tab.client.take() {
     ipc::send_exit(client, code);

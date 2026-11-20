@@ -143,7 +143,7 @@ impl WindowApp for App {
     } else {
       self.windows[idx].keys_down.clear();
     }
-    self.report_focus(idx, focused);
+    self.report_focus(ctx, idx, focused);
     self.windows[idx].needs_draw = true;
     self.flush_redraw(ctx);
   }
@@ -189,7 +189,7 @@ impl WindowApp for App {
   ) {
     self.modifiers = mods;
     if let Some(idx) = self.win_index(id) {
-      self.handle_key_release(idx, event);
+      self.handle_key_release(ctx, idx, event);
     }
     self.flush_redraw(ctx);
   }
@@ -259,7 +259,7 @@ impl WindowApp for App {
     _primary: bool,
   ) {
     if let Some(idx) = self.win_index(id) {
-      self.paste_bytes(idx, data);
+      self.paste_bytes(ctx, idx, data);
     }
     self.flush_redraw(ctx);
   }
@@ -283,6 +283,18 @@ impl WindowApp for App {
       self.read_client(ctx, token);
     }
     self.flush_redraw(ctx);
+  }
+
+  fn on_writable(&mut self, ctx: &mut dyn WindowCtx, token: u64) {
+    if let Some((widx, tidx)) = self.tab_where(|tab| {
+      tab
+        .session
+        .as_ref()
+        .is_some_and(|s| s.write_token == Some(token))
+    }) && let Some(session) = self.windows[widx].tabs[tidx].session.as_mut()
+    {
+      session.flush_input(ctx);
+    }
   }
 
   fn on_timer(&mut self, ctx: &mut dyn WindowCtx, token: u64) {

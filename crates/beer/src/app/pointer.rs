@@ -107,7 +107,7 @@ impl App {
           self.update_hover(ctx, idx);
           return;
         }
-        if !selecting && self.try_report_motion(idx) {
+        if !selecting && self.try_report_motion(ctx, idx) {
           if self.windows[idx].bar_hovered {
             self.update_hover(ctx, idx);
           }
@@ -126,7 +126,7 @@ impl App {
           return;
         }
         if let Some(code) = button_code(button)
-          && self.try_report_button(idx, code, true)
+          && self.try_report_button(ctx, idx, code, true)
         {
           self.windows[idx].pressed_button = Some(code);
           return;
@@ -155,7 +155,7 @@ impl App {
           return;
         }
         if let Some(code) = button_code(button)
-          && self.try_report_button(idx, code, false)
+          && self.try_report_button(ctx, idx, code, false)
           && self.windows[idx].pressed_button == Some(code)
         {
           self.windows[idx].pressed_button = None;
@@ -191,7 +191,7 @@ impl App {
         if self.mouse_reporting(idx) {
           let code = if up { 64 } else { 65 };
           for _ in 0..lines.clamp(1, 8) {
-            self.try_report_button(idx, code, true);
+            self.try_report_button(ctx, idx, code, true);
           }
           return;
         }
@@ -199,7 +199,7 @@ impl App {
           .session()
           .is_some_and(|s| s.term.grid().alt_active());
         if alt && self.config.mouse.alternate_scroll {
-          self.alternate_scroll(idx, up, lines.clamp(1, 8));
+          self.alternate_scroll(ctx, idx, up, lines.clamp(1, 8));
           return;
         }
         self.scroll_view(idx, if up { lines } else { -lines });
@@ -420,7 +420,13 @@ impl App {
     }
   }
 
-  fn try_report_button(&mut self, idx: usize, code: u8, pressed: bool) -> bool {
+  fn try_report_button(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    idx: usize,
+    code: u8,
+    pressed: bool,
+  ) -> bool {
     let Some((proto, enc)) = self.windows[idx].session().map(|s| {
       (
         s.term.grid().mouse_protocol(),
@@ -438,13 +444,13 @@ impl App {
       let (x, y) = self.report_coord(idx, enc, (col, row));
       let bytes =
         mouse::encode_mouse(enc, code, x, y, pressed, false, self.modifiers);
-      self.write_to_pty(idx, &bytes);
+      self.write_to_pty(ctx, idx, &bytes);
       self.windows[idx].last_report_cell = Some((col, row));
     }
     true
   }
 
-  fn try_report_motion(&mut self, idx: usize) -> bool {
+  fn try_report_motion(&mut self, ctx: &mut dyn WindowCtx, idx: usize) -> bool {
     let Some((proto, enc)) = self.windows[idx].session().map(|s| {
       (
         s.term.grid().mouse_protocol(),
@@ -469,18 +475,23 @@ impl App {
       let (x, y) = self.report_coord(idx, enc, (col, row));
       let bytes =
         mouse::encode_mouse(enc, code, x, y, true, true, self.modifiers);
-      self.write_to_pty(idx, &bytes);
+      self.write_to_pty(ctx, idx, &bytes);
       self.windows[idx].last_report_cell = Some((col, row));
     }
     true
   }
 
-  pub(super) fn report_focus(&mut self, idx: usize, focused: bool) {
+  pub(super) fn report_focus(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    idx: usize,
+    focused: bool,
+  ) {
     if self.windows[idx]
       .session()
       .is_some_and(|s| s.term.grid().focus_events())
     {
-      self.write_to_pty(idx, if focused { b"\x1b[I" } else { b"\x1b[O" });
+      self.write_to_pty(ctx, idx, if focused { b"\x1b[I" } else { b"\x1b[O" });
     }
   }
 

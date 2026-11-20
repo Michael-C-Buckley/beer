@@ -106,6 +106,40 @@ impl Platform {
   fn win_mut(&mut self, id: WindowId) -> Option<&mut PlatformWindow> {
     self.window_index(id).map(|i| &mut self.windows[i])
   }
+
+  #[expect(
+    unsafe_code,
+    reason = "duplicating the app-owned fd to hand the loop an owned copy"
+  )]
+  fn watch_fd(&mut self, fd: RawFd, token: u64, interest: Interest) -> bool {
+    // SAFETY: the app owns `fd` during the call; the loop gets its own copy.
+    let owned = match unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
+    {
+      Ok(owned) => owned,
+      Err(err) => {
+        tracing::warn!("dup watched fd: {err}");
+        return false;
+      },
+    };
+    let source = Generic::new(owned, interest, Mode::Level);
+    match self.loop_handle.insert_source(source, move |_, _, state| {
+      if interest.writable {
+        state.app.on_writable(&mut state.plat, token);
+      } else {
+        state.app.on_readable(&mut state.plat, token);
+      }
+      Ok(PostAction::Continue)
+    }) {
+      Ok(tok) => {
+        self.sources.insert(token, tok);
+        true
+      },
+      Err(err) => {
+        tracing::warn!("watch fd: {err}");
+        false
+      },
+    }
+  }
 }
 
 impl WindowCtx for Platform {
@@ -385,32 +419,12 @@ impl WindowCtx for Platform {
     }
   }
 
-  #[expect(
-    unsafe_code,
-    reason = "duplicating the app-owned fd to hand the loop an owned copy"
-  )]
   fn watch_readable(&mut self, fd: RawFd, token: u64) {
-    // SAFETY: `fd` is owned by the app for the source's lifetime; we only
-    // duplicate it and never close the original here.
-    let owned = match unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()
-    {
-      Ok(owned) => owned,
-      Err(err) => {
-        tracing::warn!("dup watched fd: {err}");
-        return;
-      },
-    };
-    let source = Generic::new(owned, Interest::READ, Mode::Level);
-    let reg = self.loop_handle.insert_source(source, move |_, _, state| {
-      state.app.on_readable(&mut state.plat, token);
-      Ok(PostAction::Continue)
-    });
-    match reg {
-      Ok(tok) => {
-        self.sources.insert(token, tok);
-      },
-      Err(err) => tracing::warn!("watch fd: {err}"),
-    }
+    self.watch_fd(fd, token, Interest::READ);
+  }
+
+  fn watch_writable(&mut self, fd: RawFd, token: u64) -> bool {
+    self.watch_fd(fd, token, Interest::WRITE)
   }
 
   fn unwatch(&mut self, token: u64) {

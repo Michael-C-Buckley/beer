@@ -8,15 +8,11 @@
 use std::{
   collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
   fs,
-  io::{self, ErrorKind},
   mem,
   num::NonZeroU16,
-  os::{
-    fd::OwnedFd,
-    unix::{
-      net::{UnixListener, UnixStream},
-      process::ExitStatusExt as _,
-    },
+  os::unix::{
+    net::{UnixListener, UnixStream},
+    process::ExitStatusExt as _,
   },
   path::PathBuf,
   process::{Command, ExitStatus, Stdio},
@@ -84,36 +80,6 @@ const RAPID_BLINK_TOKEN: u64 = 5;
 const ACTIVITY_TOKEN: u64 = 6;
 const TOKEN_BASE: u64 = 16;
 
-/// MIME types offered/accepted for clipboard text (used by the OSC 52 reply).
-#[expect(
-  clippy::absolute_paths,
-  reason = "the fd helper uses rustix's explicit platform io type"
-)]
-fn write_all(fd: &OwnedFd, mut bytes: &[u8]) -> io::Result<()> {
-  while !bytes.is_empty() {
-    match rustix::io::write(fd, bytes) {
-      Ok(0) => return Err(ErrorKind::WriteZero.into()),
-      Ok(n) => bytes = &bytes[n..],
-      Err(rustix::io::Errno::INTR) => {},
-      Err(e) => return Err(e.into()),
-    }
-  }
-  Ok(())
-}
-
-/// Whether `fd` has bytes (or EOF) waiting right now, via a zero-timeout poll.
-/// Lets the pty be drained in a loop without a blocking read ever stalling the
-/// event loop when the queue runs dry.
-fn readable_now(fd: &OwnedFd) -> bool {
-  use rustix::event::{PollFd, PollFlags, Timespec, poll};
-  let mut fds = [PollFd::new(fd, PollFlags::IN)];
-  let zero = Timespec {
-    tv_sec:  0,
-    tv_nsec: 0,
-  };
-  poll(&mut fds, Some(&zero)).is_ok_and(|ready| ready > 0)
-}
-
 #[derive(Clone, Copy)]
 struct GridSize {
   cols: u16,
@@ -128,10 +94,13 @@ struct SelectionPress {
 
 /// The terminal behind one window: its pty, parser, and VT state.
 struct Session {
-  pty:    Pty,
-  parser: vte::Parser,
-  term:   Term,
-  cell:   (u16, u16),
+  pty:         Pty,
+  parser:      vte::Parser,
+  term:        Term,
+  cell:        (u16, u16),
+  /// Input bytes waiting for the PTY; a nonempty queue owns a write watch.
+  input:       VecDeque<u8>,
+  write_token: Option<u64>,
 }
 
 struct TouchState {
@@ -711,9 +680,9 @@ impl App {
       (commit, delete)
     };
     // The protocol applies the surrounding-text deletion before the commit.
-    self.ime_delete_surrounding(idx, delete);
+    self.ime_delete_surrounding(ctx, idx, delete);
     if !commit.is_empty() {
-      self.send_to_shell(idx, commit.as_bytes());
+      self.send_to_shell(ctx, idx, commit.as_bytes());
     }
     self.windows[idx].needs_draw = true;
     self.ime_set_cursor(ctx, idx);
@@ -726,6 +695,7 @@ impl App {
   /// the shell.
   fn ime_delete_surrounding(
     &mut self,
+    ctx: &mut dyn WindowCtx,
     idx: usize,
     (before, after): (u32, u32),
   ) {
@@ -736,7 +706,7 @@ impl App {
     for _ in 0..after.min(4096) {
       bytes.extend_from_slice(b"\x1b[3~");
     }
-    self.send_to_shell(idx, &bytes);
+    self.send_to_shell(ctx, idx, &bytes);
   }
 
   fn selection_text(&self, idx: usize) -> Option<String> {
@@ -798,30 +768,26 @@ impl App {
             "\x1b]52;{kind};{}\x07",
             codec::base64_encode(text.as_bytes())
           );
-          if let Some(session) = self.windows[widx].tabs[tidx].session.as_ref()
-            && let Err(err) = write_all(session.pty.master(), reply.as_bytes())
+          if let Some(session) = self.windows[widx].tabs[tidx].session.as_mut()
           {
-            tracing::warn!("write to pty: {err}");
+            session.send_input(ctx, &[reply.as_bytes()]);
           }
         },
       }
     }
   }
 
-  fn paste_bytes(&mut self, idx: usize, data: &[u8]) {
+  fn paste_bytes(&mut self, ctx: &mut dyn WindowCtx, idx: usize, data: &[u8]) {
     let Some(session) = self.windows[idx].session_mut() else {
       return;
     };
     session.term.scroll_to_bottom();
     let bracketed = session.term.grid().bracketed_paste();
     let clean = sanitize_paste(data);
-    let fd = session.pty.master();
     if bracketed {
-      let _ = write_all(fd, b"\x1b[200~");
-      let _ = write_all(fd, &clean);
-      let _ = write_all(fd, b"\x1b[201~");
+      session.send_input(ctx, &[b"\x1b[200~", &clean, b"\x1b[201~"]);
     } else {
-      let _ = write_all(fd, &clean);
+      session.send_input(ctx, &[&clean]);
     }
     self.windows[idx].needs_draw = true;
   }

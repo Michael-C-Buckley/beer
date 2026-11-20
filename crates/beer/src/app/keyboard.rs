@@ -9,29 +9,30 @@ use std::{
 use beer_protocols::key;
 use beer_window::{KeyEvent, KeyKind, WindowCtx};
 
-use super::{
-  App,
-  ConfirmClose,
-  WindowLaunch,
-  WindowOverrides,
-  hint_labels,
-  write_all,
-};
+use super::{App, ConfirmClose, WindowLaunch, WindowOverrides, hint_labels};
 use crate::bindings::Action;
 impl App {
-  pub(super) fn write_to_pty(&mut self, idx: usize, bytes: &[u8]) {
-    if let Some(session) = self.windows[idx].session_mut()
-      && let Err(err) = write_all(session.pty.master(), bytes)
-    {
-      tracing::warn!("write to pty: {err}");
+  pub(super) fn write_to_pty(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    idx: usize,
+    bytes: &[u8],
+  ) {
+    if let Some(session) = self.windows[idx].session_mut() {
+      session.send_input(ctx, &[bytes]);
     }
   }
 
-  pub(super) fn send_to_shell(&mut self, idx: usize, bytes: &[u8]) {
+  pub(super) fn send_to_shell(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    idx: usize,
+    bytes: &[u8],
+  ) {
     if let Some(session) = self.windows[idx].session_mut() {
       session.term.scroll_to_bottom();
       session.term.grid_mut().clear_selection();
-      let _ = write_all(session.pty.master(), bytes);
+      session.send_input(ctx, &[bytes]);
     }
     self.windows[idx].needs_draw = true;
   }
@@ -54,7 +55,7 @@ impl App {
       return;
     }
     if tab.unicode_input.is_some() {
-      self.unicode_key(idx, event);
+      self.unicode_key(ctx, idx, event);
       return;
     }
     if tab.url_mode {
@@ -73,7 +74,7 @@ impl App {
     }
     if let Some(text) = self.bindings.text(event, self.modifiers) {
       let bytes = text.to_vec();
-      self.send_to_shell(idx, &bytes);
+      self.send_to_shell(ctx, idx, &bytes);
       return;
     }
     let (app_cursor, app_keypad, kitty) =
@@ -87,11 +88,16 @@ impl App {
       key::encode(event, self.modifiers, app_cursor, app_keypad)
     };
     if let Some(bytes) = bytes {
-      self.send_to_shell(idx, &bytes);
+      self.send_to_shell(ctx, idx, &bytes);
     }
   }
 
-  pub(super) fn handle_key_release(&mut self, idx: usize, event: &KeyEvent) {
+  pub(super) fn handle_key_release(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    idx: usize,
+    event: &KeyEvent,
+  ) {
     // A press from before a tab switch or focus change was never seen by this
     // tab's application.
     if !self.windows[idx].keys_down.remove(&event.raw_code) {
@@ -111,11 +117,16 @@ impl App {
       KeyKind::Release,
       app_cursor,
     ) {
-      self.send_to_shell(idx, &bytes);
+      self.send_to_shell(ctx, idx, &bytes);
     }
   }
 
-  fn unicode_key(&mut self, idx: usize, event: &KeyEvent) {
+  fn unicode_key(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    idx: usize,
+    event: &KeyEvent,
+  ) {
     use beer_window::Keysym;
     match event.keysym {
       Keysym::Escape => self.windows[idx].tab_mut().unicode_input = None,
@@ -136,7 +147,7 @@ impl App {
         {
           let mut bytes = [0u8; 4];
           let s = c.encode_utf8(&mut bytes).as_bytes().to_vec();
-          self.send_to_shell(idx, &s);
+          self.send_to_shell(ctx, idx, &s);
         }
       },
       _ => {
@@ -409,6 +420,7 @@ impl App {
 
   pub(super) fn alternate_scroll(
     &mut self,
+    ctx: &mut dyn WindowCtx,
     idx: usize,
     up: bool,
     count: isize,
@@ -423,7 +435,7 @@ impl App {
       (false, true) => b"\x1bOB",
     };
     for _ in 0..count {
-      self.write_to_pty(idx, seq);
+      self.write_to_pty(ctx, idx, seq);
     }
   }
 

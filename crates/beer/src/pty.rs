@@ -17,6 +17,7 @@ use std::{
 
 use misstep::ResultExt as _;
 use rustix::{
+  fs::{OFlags, fcntl_getfl, fcntl_setfl},
   pty::{OpenptFlags, grantpt, ioctl_tiocgptpeer, openpt, unlockpt},
   termios::{Winsize, tcsetwinsize},
 };
@@ -91,6 +92,9 @@ impl Pty {
     let master =
       openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
         .context("open pty master")?;
+    let flags = fcntl_getfl(&master).context("get pty master flags")?;
+    fcntl_setfl(&master, flags | OFlags::NONBLOCK)
+      .context("make pty master nonblocking")?;
     grantpt(&master).context("grantpt")?;
     unlockpt(&master).context("unlockpt")?;
     let slave =
@@ -185,6 +189,21 @@ impl Pty {
   /// The PTY master, for reading child output and writing input.
   pub const fn master(&self) -> &OwnedFd {
     &self.master
+  }
+
+  /// Attempt one nonblocking write, returning zero on backpressure.
+  pub fn try_write(&self, bytes: &[u8]) -> io::Result<usize> {
+    // Bound work while the slave is actively draining input.
+    let chunk = &bytes[..bytes.len().min(64 * 1024)];
+    loop {
+      match rustix::io::write(&self.master, chunk) {
+        Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+        Ok(n) => return Ok(n),
+        Err(rustix::io::Errno::INTR) => {},
+        Err(rustix::io::Errno::AGAIN) => return Ok(0),
+        Err(err) => return Err(err.into()),
+      }
+    }
   }
 
   /// Inform the kernel (and thus the child) of a new terminal size; `cell` is

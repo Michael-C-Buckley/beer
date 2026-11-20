@@ -98,7 +98,7 @@ impl App {
       })
       .flatten();
     if self.windows[widx].focused {
-      self.report_focus(widx, false);
+      self.report_focus(ctx, widx, false);
     }
     self.forget_input(ctx, widx);
     let pty_token = self.alloc_token();
@@ -161,14 +161,14 @@ impl App {
     }
     let focused = win.focused;
     if focused {
-      self.report_focus(widx, false);
+      self.report_focus(ctx, widx, false);
     }
     self.forget_input(ctx, widx);
     let win = &mut self.windows[widx];
     win.active = to;
     self.after_switch(ctx, widx);
     if focused {
-      self.report_focus(widx, true);
+      self.report_focus(ctx, widx, true);
     }
   }
 

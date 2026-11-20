@@ -275,6 +275,9 @@ pub trait WindowCtx {
   /// Watch `fd` for readability; fires [`App::on_readable`] with `token` until
   /// [`WindowCtx::unwatch`] is called. Used for the pty master and IPC sockets.
   fn watch_readable(&mut self, fd: RawFd, token: u64);
+  /// Watch until the caller unwatches `token`; returns false on registration
+  /// failure.
+  fn watch_writable(&mut self, fd: RawFd, token: u64) -> bool;
   /// Stop watching a previously registered file descriptor token.
   fn unwatch(&mut self, token: u64);
   /// Arm a one-shot timer firing [`App::on_timer`] with `token` after `millis`.
@@ -363,6 +366,8 @@ pub trait App {
 
   /// A watched fd (pty master, IPC listener/client) became readable.
   fn on_readable(&mut self, ctx: &mut dyn WindowCtx, token: u64);
+  /// A watched fd can accept more bytes without blocking.
+  fn on_writable(&mut self, ctx: &mut dyn WindowCtx, token: u64);
   /// A timer armed via [`WindowCtx::arm_timer`] (or a recurring global one)
   /// fired.
   fn on_timer(&mut self, ctx: &mut dyn WindowCtx, token: u64);
