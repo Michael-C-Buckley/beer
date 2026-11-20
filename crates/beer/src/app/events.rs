@@ -310,17 +310,12 @@ impl App {
         ctx.cancel_timer(token);
       },
       WindowTimer::Sync(tidx) => {
-        let tab = &mut self.windows[idx].tabs[tidx];
-        if let Some(session) = tab.session.as_mut() {
-          session.term.grid_mut().set_sync(false);
-        }
-        tab.sync_token = None;
+        self.windows[idx].tabs[tidx].end_sync(ctx);
         self.windows[idx].needs_draw = true;
-        ctx.cancel_timer(token);
       },
       WindowTimer::Resize => {
         self.windows[idx].resize_token = None;
-        self.resize_grid(idx);
+        self.resize_grid(ctx, idx);
         self.windows[idx].needs_draw = true;
         ctx.cancel_timer(token);
       },
@@ -377,7 +372,7 @@ impl App {
     for idx in 0..self.windows.len() {
       self.windows[idx].snaps.clear();
       self.windows[idx].bar_snaps.clear();
-      self.resize_grid(idx);
+      self.resize_grid(ctx, idx);
       self.windows[idx].needs_draw = true;
     }
     self.update_activity_timers(ctx);

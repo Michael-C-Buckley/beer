@@ -114,11 +114,19 @@ fn readable_now(fd: &OwnedFd) -> bool {
   poll(&mut fds, Some(&zero)).is_ok_and(|ready| ready > 0)
 }
 
+#[derive(Clone, Copy)]
+struct GridSize {
+  cols: u16,
+  rows: u16,
+  cell: (u16, u16),
+}
+
 /// The terminal behind one window: its pty, parser, and VT state.
 struct Session {
   pty:    Pty,
   parser: vte::Parser,
   term:   Term,
+  cell:   (u16, u16),
 }
 
 struct TouchState {
@@ -171,6 +179,7 @@ struct Tab {
   pty_token:           u64,
   flash_token:         Option<u64>,
   sync_token:          Option<u64>,
+  pending_resize:      Option<GridSize>,
   flashing:            bool,
   /// Awaiting y/n confirmation to close a tab or window with a running job.
   confirm_close:       Option<ConfirmClose>,
@@ -213,6 +222,7 @@ impl Tab {
       pty_token,
       flash_token: None,
       sync_token: None,
+      pending_resize: None,
       flashing: false,
       confirm_close: None,
       searching: false,
@@ -888,32 +898,7 @@ impl App {
     }
   }
 
-  /// Reflow every tab of window `idx`, background ones included, to the
-  /// window's current grid size.
-  #[expect(clippy::cast_possible_truncation, reason = "cell metrics fit u16")]
-  fn resize_grid(&mut self, idx: usize) {
-    self.ensure_renderer(idx);
-    let (cols, rows) = self.grid_dims(idx);
-    let m = self.windows[idx].metrics;
-    let cell = (m.width as u16, m.height as u16);
-    for tab in &mut self.windows[idx].tabs {
-      let Some(session) = tab.session.as_mut() else {
-        continue;
-      };
-      if (cols as usize, rows as usize)
-        == (session.term.grid().cols(), session.term.grid().rows())
-      {
-        continue;
-      }
-      session.term.resize(cols as usize, rows as usize);
-      if let Err(err) = session.pty.resize(cols, rows, cell) {
-        tracing::warn!("resize pty: {err}");
-      }
-      tab.resized_at = Some(Instant::now());
-    }
-  }
-
-  fn set_scale(&mut self, idx: usize, scale120: u32) {
+  fn set_scale(&mut self, ctx: &mut dyn WindowCtx, idx: usize, scale120: u32) {
     let scale120 = scale120.max(1);
     if scale120 == self.windows[idx].scale120 {
       return;
@@ -921,13 +906,13 @@ impl App {
     self.windows[idx].scale120 = scale120;
     self.ensure_renderer(idx);
     self.windows[idx].snaps.clear();
-    self.resize_grid(idx);
+    self.resize_grid(ctx, idx);
     self.windows[idx].needs_draw = true;
   }
 
   fn change_font_size(
     &mut self,
-    _ctx: &mut dyn WindowCtx,
+    ctx: &mut dyn WindowCtx,
     _idx: usize,
     new_size: u32,
   ) {
@@ -940,7 +925,7 @@ impl App {
     // refresh each window so they rebuild at the new size.
     self.renderers.clear();
     for i in 0..self.windows.len() {
-      self.resize_grid(i);
+      self.resize_grid(ctx, i);
       self.windows[i].snaps.clear();
       self.windows[i].bar_snaps.clear();
       self.windows[i].needs_draw = true;

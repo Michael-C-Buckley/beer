@@ -10,7 +10,9 @@ use beer_window::{WindowCtx, WindowId};
 
 use super::{
   App,
+  GridSize,
   RESIZE_REDRAW_MS,
+  SYNC_TIMEOUT_MS,
   Session,
   Tab,
   cursor_shape_from,
@@ -116,33 +118,82 @@ impl App {
       pty,
       parser: vte::Parser::new(),
       term,
+      cell,
     });
     self.update_activity_timers(ctx);
   }
 
-  /// Read available bytes from one tab's pty, feed the parser, post-process.
-  #[expect(
-    clippy::absolute_paths,
-    reason = "the pty read uses rustix's explicit platform io type"
-  )]
+  /// Reflow each tab at a PTY output boundary, including hidden tabs.
+  #[expect(clippy::cast_possible_truncation, reason = "cell metrics fit u16")]
+  pub(super) fn resize_grid(&mut self, ctx: &mut dyn WindowCtx, widx: usize) {
+    self.ensure_renderer(widx);
+    let (cols, rows) = self.grid_dims(widx);
+    let m = self.windows[widx].metrics;
+    let size = GridSize {
+      cols,
+      rows,
+      cell: (m.width as u16, m.height as u16),
+    };
+    let deadline = Instant::now() + PTY_READ_BUDGET;
+    for tidx in 0..self.windows[widx].tabs.len() {
+      let tab = &mut self.windows[widx].tabs[tidx];
+      if tab.session.as_ref().is_none_or(|s| s.has_size(size)) {
+        tab.pending_resize = None;
+        continue;
+      }
+      // An open frame can finish while draining. Have the new target ready
+      // so the parser can apply it at the frame end, even mid-read.
+      if tab.sync_active() {
+        tab.pending_resize = Some(size);
+      }
+      if tab.held_exit.is_none() {
+        self.drain_pty(ctx, widx, tidx, deadline);
+      }
+      let tab = &mut self.windows[widx].tabs[tidx];
+      if tab.session.as_ref().is_some_and(|s| !s.has_size(size)) {
+        tab.pending_resize = Some(size);
+        if !tab.sync_active() {
+          tab.apply_pending_resize();
+        }
+      }
+    }
+  }
+
   pub(super) fn read_pty(
     &mut self,
     ctx: &mut dyn WindowCtx,
     widx: usize,
     tidx: usize,
   ) {
-    let cell = self.windows[widx].metrics;
+    if self.drain_pty(ctx, widx, tidx, Instant::now() + PTY_READ_BUDGET) {
+      self.child_exited(ctx, widx, tidx);
+    }
+  }
+
+  /// Feed readable output without changing the tab list. The readable event
+  /// handles hangup; a resize can drain without re-entering tab teardown.
+  #[expect(
+    clippy::absolute_paths,
+    reason = "the pty read uses rustix's explicit platform io type"
+  )]
+  fn drain_pty(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    widx: usize,
+    tidx: usize,
+    deadline: Instant,
+  ) -> bool {
     let mut buf = [0u8; 4096];
     // Coalesce short output bursts without starving input and repainting
     // when output is continuous. The level-triggered watch will fire again
     // if bytes remain unread.
-    let deadline = Instant::now() + PTY_READ_BUDGET;
+    let mut hung_up = false;
     let mut fed = false;
     while Instant::now() < deadline {
       let res = {
         let Some(session) = self.windows[widx].tabs[tidx].session.as_ref()
         else {
-          return;
+          return false;
         };
         if !readable_now(session.pty.master()) {
           break;
@@ -150,27 +201,21 @@ impl App {
         rustix::io::read(session.pty.master(), &mut buf)
       };
       let n = match res {
-        Ok(0) => {
-          self.child_exited(ctx, widx, tidx);
-          return;
-        },
-        Ok(n) => n,
+        Ok(n) if n > 0 => n,
         Err(rustix::io::Errno::INTR) => continue,
         Err(rustix::io::Errno::AGAIN) => break,
-        Err(_) => {
-          self.child_exited(ctx, widx, tidx);
-          return;
+        _ => {
+          hung_up = true;
+          break;
         },
       };
-      if let Some(session) = self.windows[widx].tabs[tidx].session.as_mut() {
-        let Session { parser, term, .. } = session;
-        term.feed(parser, &buf[..n], (cell.width, cell.height));
-      }
+      self.windows[widx].tabs[tidx].feed(ctx, &buf[..n]);
       fed = true;
     }
     if fed {
       self.after_feed(ctx, widx, tidx);
     }
+    hung_up
   }
 
   /// Reap one tab's exited shell, mirror its status to any client, close the
@@ -202,6 +247,7 @@ impl App {
   ) {
     let tab = &mut self.windows[widx].tabs[tidx];
     if tab.hold {
+      tab.end_sync(ctx);
       ctx.unwatch(tab.pty_token);
       tab.held_exit = Some(code);
       self.windows[widx].needs_draw = true;
@@ -250,6 +296,18 @@ impl App {
   /// notifications / theme changes / bell, request a repaint. A background tab
   /// only repaints when its label on the bar changed.
   fn after_feed(&mut self, ctx: &mut dyn WindowCtx, widx: usize, tidx: usize) {
+    // Start the deadline on PTY output, even if the tab is not displayed.
+    let tab = &mut self.windows[widx].tabs[tidx];
+    if tab.sync_active() {
+      if tab.sync_token.is_none() {
+        let token = self.alloc_token();
+        self.windows[widx].tabs[tidx].sync_token = Some(token);
+        ctx.arm_timer(token, SYNC_TIMEOUT_MS);
+      }
+    } else if let Some(token) = tab.sync_token.take() {
+      ctx.cancel_timer(token);
+    }
+
     let id = self.windows[widx].id;
     let active = self.windows[widx].active == tidx;
     let (rang, ops, notes, theme_changed, relabeled) = {
@@ -390,6 +448,73 @@ impl App {
     } else if self.focused >= self.windows.len() {
       self.focused = self.windows.len() - 1;
     }
+  }
+}
+
+impl Session {
+  fn has_size(&self, size: GridSize) -> bool {
+    self.cell == size.cell
+      && self.term.grid().cols() == usize::from(size.cols)
+      && self.term.grid().rows() == usize::from(size.rows)
+  }
+}
+
+impl Tab {
+  pub(super) fn sync_active(&self) -> bool {
+    self
+      .session
+      .as_ref()
+      .is_some_and(|s| s.term.grid().sync_active())
+  }
+
+  fn feed(&mut self, ctx: &mut dyn WindowCtx, mut bytes: &[u8]) {
+    if self.pending_resize.is_some() && self.sync_active() {
+      let Some(s) = self.session.as_mut() else {
+        return;
+      };
+      let (cw, ch) = s.cell;
+      let consumed = s.term.feed_until_sync_end(
+        &mut s.parser,
+        bytes,
+        (u32::from(cw), u32::from(ch)),
+      );
+      bytes = &bytes[consumed..];
+      if !s.term.grid().sync_active() {
+        self.end_sync(ctx);
+      }
+    }
+    if let Some(s) = self.session.as_mut()
+      && !bytes.is_empty()
+    {
+      let (cw, ch) = s.cell;
+      s.term
+        .feed(&mut s.parser, bytes, (u32::from(cw), u32::from(ch)));
+    }
+  }
+
+  pub(super) fn end_sync(&mut self, ctx: &mut dyn WindowCtx) {
+    if let Some(token) = self.sync_token.take() {
+      ctx.cancel_timer(token);
+    }
+    if let Some(session) = self.session.as_mut() {
+      session.term.grid_mut().set_sync(false);
+    }
+    self.apply_pending_resize();
+  }
+
+  fn apply_pending_resize(&mut self) {
+    let (Some(size), Some(session)) =
+      (self.pending_resize.take(), self.session.as_mut())
+    else {
+      return;
+    };
+    let GridSize { cols, rows, cell } = size;
+    session.term.resize(usize::from(cols), usize::from(rows));
+    if let Err(err) = session.pty.resize(cols, rows, cell) {
+      tracing::warn!("resize pty: {err}");
+    }
+    session.cell = cell;
+    self.resized_at = Some(Instant::now());
   }
 }
 

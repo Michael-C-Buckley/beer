@@ -111,7 +111,7 @@ impl WindowApp for App {
       if let Some(token) = self.windows[idx].resize_token.take() {
         ctx.cancel_timer(token);
       }
-      self.resize_grid(idx);
+      self.resize_grid(ctx, idx);
     }
     if let Some(idx) = self.win_index(id) {
       self.windows[idx].needs_draw = true;
@@ -121,7 +121,7 @@ impl WindowApp for App {
 
   fn on_scale(&mut self, ctx: &mut dyn WindowCtx, id: WindowId, scale120: u32) {
     if let Some(idx) = self.win_index(id) {
-      self.set_scale(idx, scale120);
+      self.set_scale(ctx, idx, scale120);
     }
     self.flush_redraw(ctx);
   }

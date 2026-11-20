@@ -4,7 +4,7 @@ use std::{collections::VecDeque, mem};
 
 use beer_window::WindowCtx;
 
-use super::{App, SYNC_TIMEOUT_MS, row_matches, row_snap, status_bar_text};
+use super::{App, row_matches, row_snap, status_bar_text};
 
 /// Presents remembered for damage, above the backend's buffer count.
 const PRESENT_HISTORY: usize = 4;
@@ -18,21 +18,8 @@ impl App {
       return;
     }
     self.ensure_renderer(idx);
-    // Synchronized output (DECSET 2026) withholds frames; arm a timeout so a
-    // stuck `2026h` cannot freeze the window.
-    let sync = self.windows[idx]
-      .session()
-      .is_some_and(|s| s.term.grid().sync_active());
-    if sync {
-      if self.windows[idx].tab().sync_token.is_none() {
-        let tok = self.alloc_token();
-        self.windows[idx].tab_mut().sync_token = Some(tok);
-        ctx.arm_timer(tok, SYNC_TIMEOUT_MS);
-      }
+    if self.windows[idx].tab().sync_active() {
       return;
-    }
-    if let Some(tok) = self.windows[idx].tab_mut().sync_token.take() {
-      ctx.cancel_timer(tok);
     }
 
     let (w, h) = self.phys_dims(&self.windows[idx]);

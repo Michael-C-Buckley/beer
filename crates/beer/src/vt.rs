@@ -205,6 +205,28 @@ impl Term {
     bytes: &[u8],
     cell_px: (u32, u32),
   ) {
+    self.feed_bytes(parser, bytes, cell_px, false);
+  }
+
+  /// Consume bytes through the end of the active synchronized update, or
+  /// through the end of `bytes` if the update is still open.
+  pub(crate) fn feed_until_sync_end(
+    &mut self,
+    parser: &mut vte::Parser,
+    bytes: &[u8],
+    cell_px: (u32, u32),
+  ) -> usize {
+    debug_assert!(self.grid.sync_active());
+    self.feed_bytes(parser, bytes, cell_px, true)
+  }
+
+  fn feed_bytes(
+    &mut self,
+    parser: &mut vte::Parser,
+    bytes: &[u8],
+    cell_px: (u32, u32),
+    stop_at_sync_end: bool,
+  ) -> usize {
     self.cell_px = cell_px;
     let mut i = 0;
     while i < bytes.len() {
@@ -214,8 +236,10 @@ impl Term {
           while i < bytes.len() && bytes[i] != 0x1B {
             i += 1;
           }
-          if i > start {
-            parser.advance(self, &bytes[start..i]);
+          if let Some(consumed) =
+            self.advance_vte_run(parser, &bytes[start..i], stop_at_sync_end)
+          {
+            return start + consumed;
           }
           if i < bytes.len() {
             self.apc = ApcScan::Esc;
@@ -269,6 +293,26 @@ impl Term {
         },
       }
     }
+    i
+  }
+
+  /// Return the position of a synchronization boundary within this run, even
+  /// if it falls on the run's last byte.
+  fn advance_vte_run(
+    &mut self,
+    parser: &mut vte::Parser,
+    bytes: &[u8],
+    stop_at_sync_end: bool,
+  ) -> Option<usize> {
+    if bytes.is_empty() {
+      return None;
+    }
+    if !stop_at_sync_end {
+      parser.advance(self, bytes);
+      return None;
+    }
+    let consumed = parser.advance_until_terminated(self, bytes);
+    (!self.grid.sync_active()).then_some(consumed)
   }
 
   /// Dispatch a captured APC payload. Only graphics commands (`G...`) are

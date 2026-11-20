@@ -297,6 +297,37 @@ fn bracketed_paste_and_sync_modes() {
 }
 
 #[test]
+fn feed_until_sync_end_leaves_next_update_for_resized_grid() {
+  let mut terminal = Term::new(8, 2);
+  let mut parser = vte::Parser::new();
+  let cell_px = (8, 16);
+  terminal.feed(&mut parser, b"\x1b[?2026h\x1b[?7l\x1b[1;8H", cell_px);
+  let partial_sync_end = b"A\x1b[?25;2026";
+  assert_eq!(
+    terminal.feed_until_sync_end(&mut parser, partial_sync_end, cell_px),
+    partial_sync_end.len(),
+  );
+  assert!(terminal.grid().sync_active());
+
+  let sync_end_and_next_update = b"l\x1b[?2026h\x1b[2;10HB";
+  let consumed = terminal.feed_until_sync_end(
+    &mut parser,
+    sync_end_and_next_update,
+    cell_px,
+  );
+  let (sync_end, next_update) = sync_end_and_next_update.split_at(consumed);
+  assert_eq!(sync_end, b"l");
+  assert!(!terminal.grid().sync_active());
+  assert_eq!(terminal.grid().row_text(0), "       A");
+  assert_eq!(terminal.grid().row_text(1), "");
+
+  terminal.resize(10, 2);
+  terminal.feed(&mut parser, next_update, cell_px);
+  assert!(terminal.grid().sync_active());
+  assert_eq!(terminal.grid().row_text(1), "         B");
+}
+
+#[test]
 fn osc52_set_and_query() {
   let mut t = Term::new(20, 2);
   // Set clipboard to "hi" (base64 "aGk=").

@@ -102,6 +102,10 @@ fn append_notification_field(
             boundary"
 )]
 impl Perform for Term {
+  fn terminated(&self) -> bool {
+    !self.grid.sync_active()
+  }
+
   fn print(&mut self, c: char) {
     let c = translate(self.active_charset(), c);
     self.single_shift = None;

@@ -109,7 +109,7 @@ impl App {
     );
     win.active = at;
     // The bar may have just appeared, which shrinks every tab's grid.
-    self.resize_grid(widx);
+    self.resize_grid(ctx, widx);
     if self.windows[widx].width > 1 {
       self.spawn_session(ctx, widx, at);
     }
@@ -231,7 +231,7 @@ impl App {
       .or(win.title_override.as_deref())
       .unwrap_or(&self.config.main.title);
     ctx.set_title(id, title);
-    self.resize_grid(widx);
+    self.resize_grid(ctx, widx);
     self.update_activity_timers(ctx);
   }
 
