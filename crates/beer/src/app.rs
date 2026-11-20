@@ -6,7 +6,7 @@
 //! names a Wayland type.
 
 use std::{
-  collections::{HashMap, HashSet, VecDeque},
+  collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
   fs,
   io::{self, ErrorKind},
   mem,
@@ -267,6 +267,7 @@ struct WinState {
   width:            u32,
   height:           u32,
   scale120:         u32,
+  font_size:        u32,
   focused:          bool,
   fullscreen:       bool,
   /// Per-buffer damage snapshots, keyed by the backend's buffer id.
@@ -298,9 +299,7 @@ struct WinState {
   keys_down:        HashSet<u32>,
   touch:            Option<TouchState>,
   touch_token:      Option<u64>,
-  /// Cell geometry of this window's renderer (physical px), refreshed whenever
-  /// its scale's renderer is (re)built. Read by the pointer/grid geometry so
-  /// it stays correct no matter which window's renderer was touched last.
+  /// Physical cell geometry from the window's renderer.
   metrics:          CellMetrics,
   /// Displayed state changed; a repaint is requested at the next trait-method
   /// boundary via `WindowCtx::request_redraw`.
@@ -313,6 +312,7 @@ impl WinState {
     launch: WindowLaunch,
     window_number: u64,
     pty_token: u64,
+    font_size: u32,
   ) -> Self {
     Self {
       id,
@@ -330,6 +330,7 @@ impl WinState {
       width: 1,
       height: 1,
       scale120: 120,
+      font_size,
       focused: false,
       fullscreen: false,
       snaps: HashMap::new(),
@@ -365,6 +366,13 @@ impl WinState {
     }
   }
 
+  const fn renderer_key(&self) -> RendererKey {
+    RendererKey {
+      font_size: self.font_size,
+      scale120:  self.scale120,
+    }
+  }
+
   fn tab(&self) -> &Tab {
     &self.tabs[self.active]
   }
@@ -382,20 +390,23 @@ impl WinState {
   }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RendererKey {
+  font_size: u32,
+  scale120:  u32,
+}
+
 /// The terminal application state shared across all its windows.
 #[expect(
   clippy::struct_excessive_bools,
   reason = "independent event-loop lifecycle flags"
 )]
 pub struct App {
-  /// One renderer per output scale (120ths). Windows share the renderer for
-  /// their scale, so moving between differently-scaled outputs never
-  /// re-rasterizes the font.
-  renderers:       HashMap<u32, Renderer>,
+  /// Share rasterized fonts only among windows with matching zoom and scale.
+  renderers:       HashMap<RendererKey, Renderer>,
   config:          Config,
   config_paths:    Vec<PathBuf>,
   bindings:        Bindings,
-  font_size:       u32,
   blink_on:        bool,
   rapid_on:        bool,
   blink_armed:     bool,
@@ -871,35 +882,43 @@ impl App {
       .spawn();
   }
 
-  /// Build a renderer rasterized for `scale120` at the current font size.
-  fn build_renderer(&self, scale120: u32) -> misstep::Result<Renderer> {
+  fn build_renderer(
+    config: &Config,
+    key: RendererKey,
+  ) -> misstep::Result<Renderer> {
     use misstep::ResultExt as _;
-    let px = phys_at(self.font_size, scale120).max(1);
-    let fonts = Fonts::new(&font_options(&self.config.main, px, scale120))
+    let px = phys_at(key.font_size, key.scale120).max(1);
+    let fonts = Fonts::new(&font_options(&config.main, px, key.scale120))
       .context("load font")?;
     let mut renderer = Renderer::new(fonts);
-    renderer.set_alpha_blending(self.config.colors.alpha_blending);
+    renderer.set_alpha_blending(config.colors.alpha_blending);
     Ok(renderer)
   }
 
-  /// Ensure a renderer exists for window `idx`'s scale (building it once) and
-  /// refresh the window's cached cell metrics from it. Cheap when cached, so a
-  /// window switch never re-rasterizes the font.
+  /// Build the renderer if needed and refresh the window's cached cell metrics.
   fn ensure_renderer(&mut self, idx: usize) {
-    let scale = self.windows[idx].scale120;
-    if !self.renderers.contains_key(&scale) {
-      match self.build_renderer(scale) {
-        Ok(renderer) => {
-          self.renderers.insert(scale, renderer);
-        },
-        Err(err) => {
-          tracing::warn!("rasterize font: {err}");
-          return;
-        },
-      }
-    }
-    if let Some(renderer) = self.renderers.get(&scale) {
-      self.windows[idx].metrics = renderer.metrics();
+    let key = self.windows[idx].renderer_key();
+    let renderer = match self.renderers.entry(key) {
+      Entry::Occupied(entry) => entry.into_mut(),
+      Entry::Vacant(entry) => {
+        match Self::build_renderer(&self.config, key) {
+          Ok(renderer) => entry.insert(renderer),
+          Err(err) => {
+            tracing::warn!("rasterize font: {err}");
+            return;
+          },
+        }
+      },
+    };
+    self.windows[idx].metrics = renderer.metrics();
+  }
+
+  /// Keep the default glyph caches warm for resets and new windows.
+  fn drop_unused_font_size(&mut self, font_size: u32) {
+    if font_size != self.config.main.font_size
+      && !self.windows.iter().any(|w| w.font_size == font_size)
+    {
+      self.renderers.retain(|key, _| key.font_size != font_size);
     }
   }
 
@@ -918,23 +937,20 @@ impl App {
   fn change_font_size(
     &mut self,
     ctx: &mut dyn WindowCtx,
-    _idx: usize,
+    idx: usize,
     new_size: u32,
   ) {
     let new_size = new_size.clamp(6, 200);
-    if new_size == self.font_size {
+    let old_size = self.windows[idx].font_size;
+    if new_size == old_size {
       return;
     }
-    self.font_size = new_size;
-    // Every cached renderer was rasterized at the old size; drop them all and
-    // refresh each window so they rebuild at the new size.
-    self.renderers.clear();
-    for i in 0..self.windows.len() {
-      self.resize_grid(ctx, i);
-      self.windows[i].snaps.clear();
-      self.windows[i].bar_snaps.clear();
-      self.windows[i].needs_draw = true;
-    }
+    self.windows[idx].font_size = new_size;
+    self.drop_unused_font_size(old_size);
+    self.resize_grid(ctx, idx);
+    self.windows[idx].snaps.clear();
+    self.windows[idx].bar_snaps.clear();
+    self.windows[idx].needs_draw = true;
   }
 }
 

@@ -62,9 +62,13 @@ impl App {
     });
     let pty_token = self.alloc_token();
     let window_number = self.next_window;
-    self
-      .windows
-      .push(WinState::new(id, launch, window_number, pty_token));
+    self.windows.push(WinState::new(
+      id,
+      launch,
+      window_number,
+      pty_token,
+      self.config.main.font_size,
+    ));
     self.next_window += 1;
     id
   }
@@ -352,7 +356,9 @@ impl App {
     if new.main.font != self.config.main.font
       || new.main.font_size != self.config.main.font_size
     {
-      self.font_size = new.main.font_size;
+      for win in &mut self.windows {
+        win.font_size = new.main.font_size;
+      }
     }
     let cursor_shape =
       cursor_shape_from(new.cursor.style.as_deref()).unwrap_or_default();

@@ -279,10 +279,12 @@ impl App {
       },
       Action::SearchStart => self.toggle_search(idx),
       Action::FontIncrease => {
-        self.change_font_size(ctx, idx, self.font_size + 1);
+        let size = self.windows[idx].font_size.saturating_add(1);
+        self.change_font_size(ctx, idx, size);
       },
       Action::FontDecrease => {
-        self.change_font_size(ctx, idx, self.font_size.saturating_sub(1));
+        let size = self.windows[idx].font_size.saturating_sub(1);
+        self.change_font_size(ctx, idx, size);
       },
       Action::FontReset => {
         self.change_font_size(ctx, idx, self.config.main.font_size);

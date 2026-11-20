@@ -24,7 +24,7 @@ impl App {
 
     let (w, h) = self.phys_dims(&self.windows[idx]);
     let m = self.windows[idx].metrics;
-    let scale = self.windows[idx].scale120;
+    let renderer_key = self.windows[idx].renderer_key();
     let (pad_x, pad_y) = self.grid_origin(idx);
     let ((bar_left, _), (bar_x_total, _)) = self.bar_insets(idx);
     let (band_x, band_w) = (bar_left, w.saturating_sub(bar_x_total));
@@ -112,8 +112,7 @@ impl App {
       hovered_link: win.hovered_link,
       images: session.term.graphics(),
     };
-    // Render through this window's scale renderer (disjoint from `windows`).
-    if let Some(renderer) = self.renderers.get_mut(&scale) {
+    if let Some(renderer) = self.renderers.get_mut(&renderer_key) {
       renderer.set_insets(pad_x, pad_y, band_x, band_w);
       if fresh {
         renderer.clear(pixels, dims, theme);

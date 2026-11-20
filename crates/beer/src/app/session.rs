@@ -435,6 +435,7 @@ impl App {
       self.exit_code = code;
     }
     let win = self.windows.remove(idx);
+    self.drop_unused_font_size(win.font_size);
     for tab in win.tabs {
       let code = tab.held_exit.unwrap_or(0);
       release_tab(ctx, tab, code);

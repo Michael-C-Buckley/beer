@@ -4,13 +4,12 @@ use std::{collections::HashMap, path::PathBuf};
 
 use beer_window::{Modifiers, WindowId};
 
-use super::{App, TOKEN_BASE, WinState, font_options, grid_size};
+use super::{App, RendererKey, TOKEN_BASE, WinState, grid_size};
 use crate::{
   bindings::Bindings,
   config::{Config, TabPosition},
-  font::Fonts,
   ipc,
-  render::{BarLayout, Renderer},
+  render::BarLayout,
 };
 impl App {
   /// Build the terminal application from a loaded config.
@@ -20,31 +19,24 @@ impl App {
     server: bool,
     initial: ipc::OpenRequest,
   ) -> misstep::Result<Self> {
-    use misstep::ResultExt as _;
-    // Validate the font up front by building the scale-1.0 renderer; other
-    // output scales get their own renderer lazily (never re-rasterized on a
-    // window switch).
-    let fonts =
-      Fonts::new(&font_options(&config.main, config.main.font_size, 120))
-        .context("load font")?;
-    let mut renderer = Renderer::new(fonts);
-    renderer.set_alpha_blending(config.colors.alpha_blending);
-    let mut renderers = HashMap::new();
-    renderers.insert(120, renderer);
+    // Validate the configured font at scale 1.0; other renderers are lazy.
+    let key = RendererKey {
+      font_size: config.main.font_size,
+      scale120:  120,
+    };
+    let renderers = HashMap::from([(key, Self::build_renderer(&config, key)?)]);
     let bindings = Bindings::from_config(
       &config.key_bindings,
       &config.text_bindings,
       &config.mouse_bindings,
       config.tabs.enabled,
     );
-    let font_size = config.main.font_size;
     let resident = server && config.main.server_resident;
     Ok(Self {
       renderers,
       config,
       config_paths,
       bindings,
-      font_size,
       blink_on: true,
       rapid_on: true,
       blink_armed: false,
