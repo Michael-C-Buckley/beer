@@ -73,6 +73,13 @@ impl WindowApp for App {
     if (width, height) != (self.windows[idx].width, self.windows[idx].height) {
       self.windows[idx].snaps.clear();
       self.windows[idx].bar_snaps.clear();
+      if resizing {
+        // The debounce now owns the latest size. A sync end before it fires
+        // must not publish the previous configure's per-tab target.
+        for tab in &mut self.windows[idx].tabs {
+          tab.pending_resize = None;
+        }
+      }
     }
     self.windows[idx].width = width;
     self.windows[idx].height = height;
