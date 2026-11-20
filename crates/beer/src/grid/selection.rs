@@ -1,9 +1,22 @@
 use super::{Flags, Grid, Point, is_word};
 
 impl Grid {
-  /// Slide an active selection up by `n` rows after scrollback eviction,
-  /// dropping it if either endpoint scrolled off the top.
+  /// Move selection coordinates after scrollback eviction, discarding any
+  /// selection or pending drag whose anchor (or head) was evicted.
   pub(super) const fn shift_selection(&mut self, n: usize) {
+    if let Some((anchor, block)) = self.armed_selection {
+      self.armed_selection = if anchor.row < n {
+        None
+      } else {
+        Some((
+          Point {
+            row: anchor.row - n,
+            ..anchor
+          },
+          block,
+        ))
+      };
+    }
     if let Some((a, b)) = self.selection {
       if a.row < n || b.row < n {
         self.selection = None;
@@ -24,20 +37,42 @@ impl Grid {
 
   pub const fn clear_selection(&mut self) {
     self.selection = None;
+    self.cancel_armed_selection();
+  }
+
+  /// Clear the current selection and remember an absolute anchor without
+  /// highlighting or selecting any cells until the drag begins.
+  pub const fn arm_selection(&mut self, row: usize, col: usize, block: bool) {
+    self.selection = None;
+    self.armed_selection = Some((Point { row, col }, block));
+  }
+
+  /// Promote a pending drag using the supplied absolute point as its head.
+  /// Returns false if no pending anchor remains.
+  pub const fn begin_armed_selection(
+    &mut self,
+    row: usize,
+    col: usize,
+  ) -> bool {
+    let Some((anchor, block)) = self.armed_selection.take() else {
+      return false;
+    };
+    self.selection = Some((anchor, Point { row, col }));
+    self.selection_block = block;
+    true
+  }
+
+  /// Discard a pending anchor, returning whether one was still armed.
+  pub const fn cancel_armed_selection(&mut self) -> bool {
+    self.armed_selection.take().is_some()
   }
 
   /// Begin a linear selection at an absolute point (drag anchor).
   pub const fn start_selection(&mut self, row: usize, col: usize) {
+    self.cancel_armed_selection();
     let p = Point { row, col };
     self.selection = Some((p, p));
     self.selection_block = false;
-  }
-
-  /// Begin a rectangular (block) selection at an absolute point.
-  pub const fn start_block_selection(&mut self, row: usize, col: usize) {
-    let p = Point { row, col };
-    self.selection = Some((p, p));
-    self.selection_block = true;
   }
 
   /// Move the selection head (drag), keeping the anchor fixed.
@@ -50,6 +85,7 @@ impl Grid {
   /// Select the word at an absolute point, breaking on whitespace and the
   /// default delimiter set.
   pub fn select_word(&mut self, row: usize, col: usize) {
+    self.cancel_armed_selection();
     let delims = &self.word_delimiters;
     let line = self.abs_row(row);
     if col >= line.len() || !is_word(line[col].c, delims) {
@@ -70,6 +106,7 @@ impl Grid {
 
   /// Select the whole line at an absolute row.
   pub fn select_line(&mut self, row: usize) {
+    self.cancel_armed_selection();
     let last = self.abs_row(row).len().max(self.cols).saturating_sub(1);
     self.selection = Some((Point { row, col: 0 }, Point { row, col: last }));
     self.selection_block = false;

@@ -19,6 +19,7 @@ impl Grid {
     if self.alt_saved.is_some() {
       return;
     }
+    self.clear_selection();
     self.view_offset = 0;
     let blank = vec![Line::blank(self.cols); self.rows];
     self.alt_saved = Some(mem::replace(&mut self.lines, blank));
@@ -26,6 +27,7 @@ impl Grid {
 
   pub fn leave_alt_screen(&mut self) {
     if let Some(main) = self.alt_saved.take() {
+      self.clear_selection();
       self.lines = main;
     }
   }
@@ -33,6 +35,7 @@ impl Grid {
   /// RIS (`ESC c`): return to the main screen and reset the grid-side modes to
   /// their power-on defaults, then clear the screen. Scrollback is kept.
   pub fn hard_reset(&mut self) {
+    self.clear_selection();
     self.leave_alt_screen();
     self.reset_pen();
 

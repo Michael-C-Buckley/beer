@@ -121,6 +121,11 @@ struct GridSize {
   cell: (u16, u16),
 }
 
+struct SelectionPress {
+  position: (f64, f64),
+  link:     Option<NonZeroU16>,
+}
+
 /// The terminal behind one window: its pty, parser, and VT state.
 struct Session {
   pty:    Pty,
@@ -284,7 +289,7 @@ struct WinState {
   /// Whether the pointer is currently hidden because the user is typing.
   pointer_hidden:   bool,
   hovered_link:     Option<NonZeroU16>,
-  press_cell:       Option<(usize, usize)>,
+  selection_press:  Option<SelectionPress>,
   pressed_button:   Option<u8>,
   last_report_cell: Option<(usize, usize)>,
   autoscroll:       isize,
@@ -339,7 +344,7 @@ impl WinState {
       scroll_pending: 0.0,
       pointer_hidden: false,
       hovered_link: None,
-      press_cell: None,
+      selection_press: None,
       pressed_button: None,
       last_report_cell: None,
       autoscroll: 0,

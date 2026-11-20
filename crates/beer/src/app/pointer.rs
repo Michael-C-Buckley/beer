@@ -12,11 +12,25 @@ use beer_window::{
   WindowCtx,
 };
 
-use super::{AUTOSCROLL_MS, App, MULTI_CLICK_MS, TOUCH_HOLD_MS, TouchState};
+use super::{
+  AUTOSCROLL_MS,
+  App,
+  MULTI_CLICK_MS,
+  SelectionPress,
+  TOUCH_HOLD_MS,
+  TouchState,
+};
 use crate::{
   bindings::MouseButton,
   grid::{MouseEncoding, MouseProtocol},
 };
+
+const SELECTION_DRAG_PX: f64 = 3.0;
+
+fn crossed_drag_threshold(start: (f64, f64), end: (f64, f64)) -> bool {
+  let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+  dx.mul_add(dx, dy * dy) >= SELECTION_DRAG_PX * SELECTION_DRAG_PX
+}
 
 const fn button_code(b: PointerButton) -> Option<u8> {
   match b {
@@ -85,14 +99,15 @@ impl App {
         self.windows[idx].pointer_pos = (x, y);
         self.reveal_pointer(ctx, idx);
         let win = &self.windows[idx];
+        let selecting = win.selecting || win.selection_press.is_some();
         if win.pressed_button.is_none()
-          && !win.selecting
+          && !selecting
           && self.on_tab_bar(idx, x, y)
         {
           self.update_hover(ctx, idx);
           return;
         }
-        if self.try_report_motion(idx) {
+        if !selecting && self.try_report_motion(idx) {
           if self.windows[idx].bar_hovered {
             self.update_hover(ctx, idx);
           }
@@ -106,7 +121,6 @@ impl App {
       PointerEvent::Press { x, y, button, .. } => {
         self.windows[idx].pointer_pos = (x, y);
         if self.on_tab_bar(idx, x, y) {
-          self.windows[idx].press_cell = None;
           self.windows[idx].bar_pressed = Some(button);
           self.tab_bar_press(ctx, idx, (x, y), button);
           return;
@@ -124,8 +138,6 @@ impl App {
           return;
         }
         if button == PointerButton::Left {
-          let cell = self.cell_at(idx, x, y);
-          self.windows[idx].press_cell = cell;
           self.pointer_press(idx);
         }
       },
@@ -135,17 +147,18 @@ impl App {
           self.windows[idx].bar_pressed = None;
           return;
         }
-        if let Some(code) = button_code(button)
-          && self.try_report_button(idx, code, false)
+        if button == PointerButton::Left
+          && (self.windows[idx].selecting
+            || self.windows[idx].selection_press.is_some())
         {
-          if self.windows[idx].pressed_button == Some(code) {
-            self.windows[idx].pressed_button = None;
-          }
+          self.pointer_release(ctx, idx);
           return;
         }
-        if button == PointerButton::Left {
-          self.maybe_open_clicked_link(idx);
-          self.pointer_release(ctx, idx);
+        if let Some(code) = button_code(button)
+          && self.try_report_button(idx, code, false)
+          && self.windows[idx].pressed_button == Some(code)
+        {
+          self.windows[idx].pressed_button = None;
         }
       },
       PointerEvent::Axis { x, y, scroll } => {
@@ -214,6 +227,7 @@ impl App {
       _ => 1,
     };
     self.windows[idx].last_click = Some((Instant::now(), row, col, count));
+    let link = self.link_under_pointer(idx);
     let ctrl = self.modifiers.ctrl;
     let Some(session) = self.windows[idx].session_mut() else {
       return;
@@ -222,26 +236,50 @@ impl App {
     match count {
       2 => grid.select_word(row, col),
       3 => grid.select_line(row),
-      _ if ctrl => grid.start_block_selection(row, col),
-      _ => grid.start_selection(row, col),
+      _ => grid.arm_selection(row, col, ctrl),
     }
     let win = &mut self.windows[idx];
-    win.selecting = true;
+    win.selecting = count != 1;
+    win.selection_press = (count == 1).then_some(SelectionPress {
+      position: (px, py),
+      link,
+    });
     win.needs_draw = true;
   }
 
   fn pointer_drag(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
-    if !self.windows[idx].selecting {
+    let win = &self.windows[idx];
+    let point = win.pointer_pos;
+    let pending = win.selection_press.as_ref();
+    if pending
+      .is_some_and(|press| !crossed_drag_threshold(press.position, point))
+      || (pending.is_none() && !win.selecting)
+    {
       return;
     }
-    let (px, py) = self.windows[idx].pointer_pos;
-    let cell = self.cell_at(idx, px, py);
-    if let Some((row, col)) = cell
-      && let Some(session) = self.windows[idx].session_mut()
+    let Some((row, col)) = self.cell_at(idx, point.0, point.1) else {
+      return;
+    };
+    let win = &mut self.windows[idx];
+    if win.selection_press.is_some() {
+      win.last_click = None;
+      win.selecting = win
+        .session_mut()
+        .is_some_and(|s| s.term.grid_mut().begin_armed_selection(row, col));
+      if !win.selecting {
+        return;
+      }
+      win.selection_press = None;
+    } else if win
+      .last_click
+      .is_none_or(|(_, r, c, _)| (r, c) != (row, col))
     {
-      session.term.grid_mut().extend_selection(row, col);
-      self.windows[idx].needs_draw = true;
+      win.last_click = None;
+      if let Some(session) = win.session_mut() {
+        session.term.grid_mut().extend_selection(row, col);
+      }
     }
+    win.needs_draw = true;
     // Arm/disarm edge autoscroll.
     let (py, height) =
       (self.windows[idx].pointer_pos.1, self.windows[idx].height);
@@ -295,6 +333,20 @@ impl App {
   }
 
   fn pointer_release(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
+    if self.windows[idx].selection_press.is_some() {
+      self.pointer_drag(ctx, idx);
+    }
+    if let Some(press) = self.windows[idx].selection_press.take() {
+      let valid = self.windows[idx]
+        .session_mut()
+        .is_some_and(|s| s.term.grid_mut().cancel_armed_selection());
+      if valid {
+        self.maybe_open_clicked_link(idx, press.link);
+      } else {
+        self.windows[idx].last_click = None;
+      }
+      return;
+    }
     if !self.windows[idx].selecting {
       return;
     }
@@ -486,23 +538,22 @@ impl App {
     );
   }
 
-  fn maybe_open_clicked_link(&self, idx: usize) {
-    let (px, py) = self.windows[idx].pointer_pos;
-    let Some((row, col)) = self.cell_at(idx, px, py) else {
+  fn maybe_open_clicked_link(
+    &self,
+    idx: usize,
+    pressed_link: Option<NonZeroU16>,
+  ) {
+    let Some(pressed_link) = pressed_link else {
       return;
     };
-    if self.windows[idx].press_cell != Some((row, col)) {
+    if self.link_under_pointer(idx) != Some(pressed_link) {
       return;
     }
-    let uri = self.windows[idx].session().and_then(|s| {
-      s.term
-        .grid()
-        .link_at(row, col)
-        .and_then(|id| s.term.grid().link_uri(id))
-        .map(str::to_owned)
-    });
+    let uri = self.windows[idx]
+      .session()
+      .and_then(|session| session.term.grid().link_uri(pressed_link));
     if let Some(uri) = uri {
-      self.open_url(&uri);
+      self.open_url(uri);
     }
   }
 
@@ -630,7 +681,7 @@ impl App {
 mod tests {
   use std::iter::repeat_with;
 
-  use super::{Scroll, scroll_lines};
+  use super::{Scroll, crossed_drag_threshold, scroll_lines};
 
   fn smooth(dy: f64) -> Scroll {
     Scroll {
@@ -638,6 +689,17 @@ mod tests {
       dy,
       discrete: false,
     }
+  }
+
+  #[test]
+  fn selection_drag_uses_distance_from_press() {
+    let press_position = (25.0, 42.0);
+    let below_threshold = (27.0, 44.0);
+    let at_threshold = (22.0, 42.0);
+    let above_threshold = (27.5, 44.0);
+    assert!(!crossed_drag_threshold(press_position, below_threshold));
+    assert!(crossed_drag_threshold(press_position, at_threshold));
+    assert!(crossed_drag_threshold(press_position, above_threshold));
   }
 
   #[test]

@@ -394,15 +394,15 @@ impl App {
       self.close(ctx, id);
       return;
     }
+    let was_active = self.windows[widx].active == tidx;
+    if was_active {
+      self.forget_input(ctx, widx);
+    }
     let tab = self.windows[widx].tabs.remove(tidx);
     release_tab(ctx, tab, code);
     let win = &mut self.windows[widx];
-    let was_active = win.active == tidx;
     if win.active > tidx || win.active >= win.tabs.len() {
       win.active = win.active.saturating_sub(1).min(win.tabs.len() - 1);
-    }
-    if was_active {
-      self.forget_input(widx);
     }
     self.after_switch(ctx, widx);
     if was_active && self.windows[widx].focused {

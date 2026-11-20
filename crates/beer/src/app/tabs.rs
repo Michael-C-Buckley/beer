@@ -100,6 +100,7 @@ impl App {
     if self.windows[widx].focused {
       self.report_focus(widx, false);
     }
+    self.forget_input(ctx, widx);
     let pty_token = self.alloc_token();
     let win = &mut self.windows[widx];
     let at = win.active + 1;
@@ -113,7 +114,6 @@ impl App {
     if self.windows[widx].width > 1 {
       self.spawn_session(ctx, widx, at);
     }
-    self.forget_input(widx);
     self.after_switch(ctx, widx);
   }
 
@@ -163,9 +163,9 @@ impl App {
     if focused {
       self.report_focus(widx, false);
     }
+    self.forget_input(ctx, widx);
     let win = &mut self.windows[widx];
     win.active = to;
-    self.forget_input(widx);
     self.after_switch(ctx, widx);
     if focused {
       self.report_focus(widx, true);
@@ -237,12 +237,20 @@ impl App {
 
   /// Forget presses and any drag selection made in the tab window `widx` is
   /// leaving, so their releases do not reach the next one.
-  pub(super) fn forget_input(&mut self, widx: usize) {
+  pub(super) fn forget_input(&mut self, ctx: &mut dyn WindowCtx, widx: usize) {
     let win = &mut self.windows[widx];
     win.last_report_cell = None;
-    win.press_cell = None;
+    win.selection_press = None;
+    win.last_click = None;
+    if let Some(session) = win.session_mut() {
+      session.term.grid_mut().cancel_armed_selection();
+    }
     win.pressed_button = None;
     win.selecting = false;
+    win.autoscroll = 0;
+    if let Some(token) = win.autoscroll_token.take() {
+      ctx.cancel_timer(token);
+    }
     win.keys_down.clear();
   }
 

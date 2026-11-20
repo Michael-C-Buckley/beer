@@ -180,6 +180,72 @@ fn scrollback_captures_scrolled_lines() {
 }
 
 #[test]
+fn pending_drag_tracks_its_anchor_until_eviction() {
+  let mut grid = Grid::new(8, 2);
+  let first_col = 0;
+  grid.set_scrollback_cap(1);
+  for glyph in ['A', 'B'] {
+    grid.print(glyph);
+    grid.next_line();
+  }
+  let live_b = grid.view_to_abs(0);
+  grid.arm_selection(live_b, first_col, false);
+  assert_eq!(grid.selection_span_on(live_b), None);
+  grid.print('C');
+  grid.next_line(); // Evict 'A'; the armed 'B' remains in scrollback.
+  let live_c = grid.view_to_abs(0);
+  assert!(grid.begin_armed_selection(live_c, first_col));
+  assert_eq!(grid.selection_text().as_deref(), Some("B\nC"));
+  assert!(!grid.cancel_armed_selection());
+
+  grid.scroll_view(1);
+  let historical_b = grid.view_to_abs(0);
+  grid.arm_selection(historical_b, first_col, false);
+  grid.print('D');
+  grid.next_line(); // Evict 'B' before the drag starts.
+  let remaining_row = grid.view_to_abs(1);
+  assert!(!grid.begin_armed_selection(remaining_row, first_col));
+  assert!(!grid.cancel_armed_selection());
+  assert_eq!(grid.selection_text(), None);
+}
+
+#[test]
+fn reducing_scrollback_preserves_a_retained_drag_anchor() {
+  let mut grid = Grid::new(8, 2);
+  for glyph in ['A', 'B', 'C'] {
+    grid.print(glyph);
+    grid.next_line();
+  }
+  let (historical_b, first_col) = (1, 0);
+  grid.arm_selection(historical_b, first_col, false);
+  grid.set_scrollback_cap(1);
+  let live_c = grid.view_to_abs(0);
+  assert!(grid.begin_armed_selection(live_c, first_col));
+  assert_eq!(grid.selection_text().as_deref(), Some("B\nC"));
+}
+
+#[test]
+fn screen_changes_cancel_a_pending_drag() {
+  let mut grid = Grid::new(8, 2);
+  let (row, col) = (0, 0);
+  grid.arm_selection(row, col, false);
+  grid.enter_alt_screen();
+  assert!(!grid.cancel_armed_selection());
+
+  grid.arm_selection(row, col, false);
+  grid.leave_alt_screen();
+  assert!(!grid.cancel_armed_selection());
+
+  grid.arm_selection(row, col, false);
+  grid.hard_reset();
+  assert!(!grid.cancel_armed_selection());
+
+  grid.arm_selection(row, col, false);
+  grid.resize(4, 2);
+  assert!(!grid.begin_armed_selection(row, col));
+}
+
+#[test]
 fn sized_scale_lays_out_a_block_and_advances() {
   // `s=2` with width 0: 'X' fills a 2x2 block, cursor advances 2 cells.
   let mut g = Grid::new(8, 4);
@@ -331,13 +397,27 @@ fn block_selection_is_rectangular() {
     g.line_feed();
   }
   // A block from (row0,col1) to (row2,col2) takes columns 1..=2 each row.
-  g.start_block_selection(0, 1);
-  g.extend_selection(2, 2);
+  g.arm_selection(0, 1, true);
+  assert_eq!(g.selection_text(), None);
+  assert!(g.begin_armed_selection(2, 2));
   assert!(g.is_selected(0, 1));
   assert!(g.is_selected(2, 2));
   assert!(!g.is_selected(1, 3));
   assert!(!g.is_selected(1, 0));
   assert_eq!(g.selection_text().as_deref(), Some("bc\nfg\njk"));
+
+  // Padding and empty rows still belong to the rectangle.
+  g.extend_selection(3, 7);
+  assert_eq!(g.selection_span_on(3), Some((1, 7)));
+  assert_eq!(g.selection_text().as_deref(), Some("bcd\nfgh\njkl\n"));
+
+  g.arm_selection(0, 0, false);
+  assert_eq!(g.selection_text(), None);
+  assert!(g.cancel_armed_selection());
+  assert!(!g.begin_armed_selection(0, 1));
+  g.arm_selection(0, 0, false);
+  g.clear_selection();
+  assert!(!g.begin_armed_selection(0, 1));
 }
 
 #[test]

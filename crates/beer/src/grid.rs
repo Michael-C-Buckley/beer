@@ -273,6 +273,8 @@ pub struct Grid {
   selection:       Option<(Point, Point)>,
   /// Whether the selection is a rectangular block rather than linear flow.
   selection_block: bool,
+  /// A mouse press awaiting drag promotion: (absolute anchor, block mode).
+  armed_selection: Option<(Point, bool)>,
   /// Bracketed paste mode (DECSET 2004): wrap pasted text in
   /// `ESC[200~`/`201~`.
   bracketed_paste: bool,
@@ -452,6 +454,7 @@ impl Grid {
       app_keypad: false,
       selection: None,
       selection_block: false,
+      armed_selection: None,
       bracketed_paste: false,
       sync: false,
       mouse_protocol: MouseProtocol::Off,
@@ -508,8 +511,12 @@ impl Grid {
   /// Set the scrollback retention cap, trimming history if it shrank.
   pub fn set_scrollback_cap(&mut self, cap: usize) {
     self.scrollback_cap = cap;
+    let evicted = self.scrollback.len().saturating_sub(cap);
     while self.scrollback.len() > cap {
       self.scrollback.pop_front();
+    }
+    if evicted != 0 {
+      self.shift_selection(evicted);
     }
     self.view_offset = self.view_offset.min(self.scrollback.len());
   }
