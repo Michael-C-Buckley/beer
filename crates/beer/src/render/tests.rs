@@ -1,5 +1,7 @@
 use super::{
   BarLayout,
+  Frame,
+  Renderer,
   TabLabel,
   canvas::Canvas,
   geometry::{
@@ -11,13 +13,42 @@ use super::{
     sextant_pattern,
   },
   overflow_room,
+  wide_lead,
 };
 use crate::{
-  config::{AlphaBlending, GlyphOverflow, TabLayout, TabPosition, TabStyle},
-  font::{CellMetrics, Glyph, GlyphData},
-  grid::Cell,
-  theme::Rgb,
+  config::{
+    AlphaBlending,
+    Config,
+    GlyphOverflow,
+    Subpixel,
+    TabLayout,
+    TabPosition,
+    TabStyle,
+  },
+  font::{CellMetrics, FontOptions, Fonts, Glyph, GlyphData},
+  grid::{Cell, Flags, Grid},
+  theme::{Rgb, Theme},
+  vt::Term,
 };
+
+#[test]
+fn wide_fit_rejects_an_orphaned_continuation() {
+  let row = 0;
+  let (lead_col, continuation_col) = (0, 1);
+  let mut grid = Grid::new(4, 1);
+  grid.print('界');
+  assert!(wide_lead(grid.view_row(row), lead_col));
+
+  grid.move_to(lead_col, row);
+  grid.print('x');
+  assert!(
+    grid
+      .cell(continuation_col, row)
+      .flags
+      .contains(Flags::WIDE_CONT)
+  );
+  assert!(!wide_lead(grid.view_row(row), lead_col));
+}
 
 /// Render one box glyph into a fresh `size`x`size` buffer and return a
 /// predicate for whether a given pixel received ink.
@@ -79,7 +110,7 @@ fn glyph_ink_stays_inside_repainted_row() {
       0,
       2,
       0,
-      Rgb(255, 255, 255),
+      |_| Rgb(255, 255, 255),
       sub,
     );
     for y in 0..7 {
@@ -462,4 +493,173 @@ fn unread_outranks_the_activity_marker() {
   assert_eq!(label.indicator(unread), Some(ok));
   label.marker = None;
   assert_eq!(label.indicator(unread), None);
+}
+
+fn selection_renderer() -> Renderer {
+  Renderer::new(
+    Fonts::new(&FontOptions::new("monospace", 16, Subpixel::None))
+      .expect("system has a monospace font"),
+  )
+}
+
+fn paint_row(renderer: &mut Renderer, term: &Term) -> Vec<u8> {
+  let m = renderer.metrics();
+  let dims = (term.grid().cols() * m.width as usize, m.height as usize);
+  let mut pixels = vec![0; dims.0 * dims.1 * 4];
+  renderer.render_row(
+    &mut pixels,
+    dims,
+    term.grid(),
+    &Frame {
+      theme:        term.theme(),
+      focused:      true,
+      blink_on:     true,
+      rapid_on:     true,
+      hovered_link: None,
+      images:       term.graphics(),
+    },
+    0,
+  );
+  pixels
+}
+
+#[test]
+fn osc_selection_colors_respect_focused_search() {
+  let mut renderer = selection_renderer();
+  let metrics = renderer.metrics();
+  let term_cols = 4;
+  let mut term = Term::new(term_cols, 1);
+  let config: Config = toml::from_str(
+    r##"[colors]
+selection-mode = "invert"
+background = "#102030"
+alpha = 0.5"##,
+  )
+  .unwrap();
+  term.set_theme(Theme::from_config(&config.colors));
+  let mut parser = vte::Parser::new();
+  let cell_px = (metrics.width, metrics.height);
+  term.feed(
+    &mut parser,
+    "\x1b[?25l▀\x1b[38;2;9;18;27;48;2;30;60;90;7;2m▀\x1b[0m▀".as_bytes(),
+    cell_px,
+  );
+  let (search_col, selected_col, focused_match_col, empty_col) = (0, 1, 2, 3);
+  term.grid_mut().start_selection(0, selected_col);
+  term.grid_mut().extend_selection(0, focused_match_col);
+  term.grid_mut().set_search("▀");
+
+  let opaque = |Rgb(r, g, b)| [b, g, r, 255];
+  let pixel = |pixels: &[u8], col: usize, pixel_row: usize| -> [u8; 4] {
+    let cell_width = metrics.width as usize;
+    let pixel_col = col * cell_width;
+    let stride = term_cols * cell_width * 4;
+    let offset = pixel_row * stride + pixel_col * 4;
+    pixels[offset..offset + 4].try_into().unwrap()
+  };
+  let ink_row = 0;
+  let background_row = metrics.height as usize - 1;
+  let inverted = paint_row(&mut renderer, &term);
+  // Resolve SGR reverse and dim before swapping: selected fg is the
+  // reversed bg, while the selected bg is the dimmed reversed fg.
+  let inverted_ink = opaque(Rgb(9, 18, 27));
+  assert_eq!(pixel(&inverted, selected_col, ink_row), inverted_ink);
+  assert_eq!(
+    pixel(&inverted, selected_col, background_row),
+    opaque(Rgb(23, 46, 69))
+  );
+
+  term.feed(&mut parser, b"\x1b]17;?\x07\x1b]19;?\x07", cell_px);
+  assert_eq!(
+    term.take_response(),
+    b"\x1b]17;rgb:4444/4747/5a5a\x07\x1b]19;rgb:c5c5/c8c8/c6c6\x07",
+  );
+  term.feed(&mut parser, b"\x1b]17;#102030\x07", cell_px);
+  assert!(term.take_theme_changed());
+  let bg_override = paint_row(&mut renderer, &term);
+  assert_eq!(pixel(&bg_override, selected_col, ink_row), inverted_ink);
+  assert_eq!(
+    pixel(&bg_override, selected_col, background_row),
+    opaque(term.theme().bg)
+  );
+
+  term.feed(
+    &mut parser,
+    b"\x1b]19;#fedcba\x07\x1b]17;?\x07\x1b]19;?\x07",
+    cell_px,
+  );
+  assert!(term.take_theme_changed());
+  assert_eq!(
+    term.take_response(),
+    b"\x1b]17;rgb:1010/2020/3030\x07\x1b]19;rgb:fefe/dcdc/baba\x07",
+  );
+  let selected = paint_row(&mut renderer, &term);
+  assert_eq!(
+    pixel(&selected, search_col, ink_row),
+    opaque(term.theme().fg)
+  );
+  assert_eq!(
+    pixel(&selected, search_col, background_row),
+    opaque(term.theme().match_bg)
+  );
+  assert_eq!(
+    pixel(&selected, selected_col, ink_row),
+    opaque(Rgb(0xFE, 0xDC, 0xBA))
+  );
+  assert_eq!(
+    pixel(&selected, selected_col, background_row),
+    opaque(term.theme().bg)
+  );
+  assert_eq!(
+    pixel(&selected, focused_match_col, ink_row),
+    opaque(term.theme().fg)
+  );
+  assert_eq!(
+    pixel(&selected, focused_match_col, background_row),
+    opaque(term.theme().current_match_bg),
+  );
+  let translucent_background = [24, 16, 8, 128]; // Premultiplied BGRA.
+  assert_eq!(
+    pixel(&selected, empty_col, background_row),
+    translucent_background
+  );
+}
+
+#[test]
+fn overlays_do_not_reveal_concealed_glyphs() {
+  let mut renderer = selection_renderer();
+  let metrics = renderer.metrics();
+  let term_cols = 2;
+  let mut term = Term::new(term_cols, 1);
+  let mut parser = vte::Parser::new();
+  let cell_px = (metrics.width, metrics.height);
+  term.feed(
+    &mut parser,
+    "\x1b[?25l\x1b]17;#102030\x07\x1b]19;#fedcba\x07\x1b[4;8mM\u{301}"
+      .as_bytes(),
+    cell_px,
+  );
+  term.grid_mut().start_selection(0, 0);
+  let assert_first_cell_is_solid = |pixels: &[u8], Rgb(r, g, b)| {
+    let cell_bytes = metrics.width as usize * 4;
+    let row_bytes = term_cols * cell_bytes;
+    assert!(pixels.chunks_exact(row_bytes).all(|row| {
+      row[..cell_bytes]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [b, g, r, 255])
+    }));
+  };
+  assert_first_cell_is_solid(
+    &paint_row(&mut renderer, &term),
+    Rgb(0x10, 0x20, 0x30),
+  );
+  term.grid_mut().set_search("M");
+  assert_first_cell_is_solid(
+    &paint_row(&mut renderer, &term),
+    term.theme().current_match_bg,
+  );
+  term.feed(&mut parser, b"\x1b[1;1H\x1b[2 q\x1b[?25h", cell_px);
+  assert_first_cell_is_solid(&paint_row(&mut renderer, &term), term.theme().fg);
 }

@@ -2,7 +2,7 @@
 //! selection/search/cursor accents. Seeded from config and mutated at runtime
 //! by OSC colour escapes (4/104, 10/11, 17/19, and their resets).
 
-use crate::config::Colors as ColorConfig;
+use crate::config::{Colors as ColorConfig, SelectionMode};
 
 /// An 8-bit-per-channel RGB colour.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,8 +22,9 @@ pub struct Theme {
   pub bg:               Rgb,
   /// Cursor body colour; `None` follows the cell under the cursor.
   pub cursor:           Option<Rgb>,
-  pub selection_fg:     Option<Rgb>,
-  pub selection_bg:     Rgb,
+  selection_mode:       SelectionMode,
+  selection_fg:         Option<Rgb>,
+  selection_bg:         Option<Rgb>,
   pub match_bg:         Rgb,
   pub current_match_bg: Rgb,
   pub search_bar_bg:    Rgb,
@@ -52,8 +53,9 @@ impl Default for Theme {
       fg: DEFAULT_FG,
       bg: DEFAULT_BG,
       cursor: None,
+      selection_mode: SelectionMode::default(),
       selection_fg: None,
-      selection_bg: SELECTION_BG,
+      selection_bg: None,
       match_bg: MATCH_BG,
       current_match_bg: CURRENT_MATCH_BG,
       search_bar_bg: SEARCH_BAR_BG,
@@ -91,7 +93,6 @@ impl Theme {
     };
     set(&mut theme.fg, &c.foreground);
     set(&mut theme.bg, &c.background);
-    set(&mut theme.selection_bg, &c.selection_background);
     set(&mut theme.match_bg, &c.match_background);
     set(&mut theme.current_match_bg, &c.match_current_background);
     set(&mut theme.tab_bg, &c.tab_background);
@@ -100,8 +101,11 @@ impl Theme {
     set(&mut theme.tab_active_fg, &c.tab_active_foreground);
     set(&mut theme.tab_unread, &c.tab_unread);
     theme.cursor = c.cursor.as_deref().and_then(parse_color);
+    theme.selection_mode = c.selection_mode;
     theme.selection_fg =
       c.selection_foreground.as_deref().and_then(parse_color);
+    theme.selection_bg =
+      c.selection_background.as_deref().and_then(parse_color);
     if let Some(regular) = &c.regular {
       apply_palette(&mut theme.palette, 0, regular);
     }
@@ -120,6 +124,40 @@ impl Theme {
     theme.default_bg = theme.bg;
     theme.default_palette = theme.palette;
     theme
+  }
+
+  pub(crate) const fn selection_can_tint(&self) -> bool {
+    self.selection_fg.is_some()
+      || matches!(self.selection_mode, SelectionMode::Invert)
+  }
+
+  /// Resolve selection colors from the cell's displayed colors; explicit
+  /// colors override each channel independently in either mode.
+  pub(crate) fn selection_colors(&self, fg: Rgb, bg: Rgb) -> (Rgb, Rgb) {
+    let (fg, bg) = match self.selection_mode {
+      SelectionMode::Highlight => (fg, SELECTION_BG),
+      SelectionMode::Invert => (bg, fg),
+    };
+    (
+      self.selection_fg.unwrap_or(fg),
+      self.selection_bg.unwrap_or(bg),
+    )
+  }
+
+  // OSC queries report the accent colors, not the colors of any given cell.
+  // Preedit also uses the background accent independently of selection mode.
+  pub(crate) fn selection_color(&self, plane: Plane) -> Rgb {
+    match plane {
+      Plane::Fg => self.selection_fg.unwrap_or(self.fg),
+      Plane::Bg => self.selection_bg.unwrap_or(SELECTION_BG),
+    }
+  }
+
+  pub(crate) const fn set_selection_color(&mut self, plane: Plane, rgb: Rgb) {
+    match plane {
+      Plane::Fg => self.selection_fg = Some(rgb),
+      Plane::Bg => self.selection_bg = Some(rgb),
+    }
   }
 
   /// Resolve a cell colour to RGB on the given plane, applying bold-as-bright

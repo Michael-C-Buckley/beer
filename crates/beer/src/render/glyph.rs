@@ -8,8 +8,8 @@ use crate::{
 
 /// Composite a rasterized glyph, clipping to the vertical band `clip = (y0,
 /// y1)` so a tall text-sizing glyph paints only the part belonging to the
-/// current row. Mask glyphs are tinted with `fg`; colour glyphs are scaled to
-/// `target_h` (the outline transform does not scale embedded bitmaps).
+/// current row. `ink` supplies the mask color at a physical pixel column;
+/// colour glyphs are scaled to `target_h` without tinting.
 #[expect(
   clippy::cast_possible_truncation,
   clippy::cast_possible_wrap,
@@ -24,7 +24,7 @@ pub(super) fn blit_glyph_clipped(
   pen_x: i32,
   baseline: i32,
   clip: (i32, i32),
-  fg: Rgb,
+  ink: impl Fn(i32) -> Rgb,
   target_h: i32,
 ) {
   let (gw, gh) = (glyph.width as i32, glyph.height as i32);
@@ -38,7 +38,8 @@ pub(super) fn blit_glyph_clipped(
         for gx in 0..gw {
           let a = mask[(gy * gw + gx) as usize];
           if a != 0 {
-            canvas.blend(pen_x + glyph.left + gx, py, fg, a);
+            let px = pen_x + glyph.left + gx;
+            canvas.blend(px, py, ink(px), a);
           }
         }
       }
@@ -55,7 +56,8 @@ pub(super) fn blit_glyph_clipped(
         for gx in 0..gw {
           let a = sub[(gy * stride + gx * 3 + 1) as usize];
           if a != 0 {
-            canvas.blend(pen_x + glyph.left + gx, py, fg, a);
+            let px = pen_x + glyph.left + gx;
+            canvas.blend(px, py, ink(px), a);
           }
         }
       }
@@ -85,6 +87,7 @@ pub(super) fn blit_glyph_clipped(
 /// Composite a rasterized glyph into the canvas. `origin_x`/`cell_top` are the
 /// cell's top-left; `rise` lifts the glyph above the baseline (`HarfBuzz`'s
 /// vertical offset, 0 for the unshaped path).
+/// `ink` supplies the mask color at a physical pixel column.
 #[expect(
   clippy::too_many_arguments,
   reason = "renderer hot path keeps pixel parameters explicit"
@@ -103,7 +106,7 @@ pub(super) fn blit_glyph(
   origin_x: i32,
   cell_top: i32,
   rise: i32,
-  fg: Rgb,
+  ink: impl Fn(i32) -> Rgb,
   sub: Option<bool>,
 ) {
   let (gw, gh) = (glyph.width as i32, glyph.height as i32);
@@ -118,12 +121,8 @@ pub(super) fn blit_glyph(
         for gx in 0..gw {
           let a = mask[(gy * gw + gx) as usize];
           if a != 0 {
-            canvas.blend(
-              origin_x + glyph.left + gx,
-              baseline - glyph.top + gy,
-              fg,
-              a,
-            );
+            let px = origin_x + glyph.left + gx;
+            canvas.blend(px, baseline - glyph.top + gy, ink(px), a);
           }
         }
       }
@@ -143,12 +142,12 @@ pub(super) fn blit_glyph(
           let (px, py) =
             (origin_x + glyph.left + gx, baseline - glyph.top + gy);
           if let Some(bgr) = sub {
-            canvas.blend_lcd(px, py, fg, cov, bgr);
+            canvas.blend_lcd(px, py, ink(px), cov, bgr);
           } else {
             let a =
               ((u32::from(cov[0]) + u32::from(cov[1]) + u32::from(cov[2])) / 3)
                 as u8;
-            canvas.blend(px, py, fg, a);
+            canvas.blend(px, py, ink(px), a);
           }
         }
       }

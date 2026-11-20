@@ -68,9 +68,95 @@ struct ShapePlan {
   covered: HashSet<usize>,
 }
 
-/// Whether a cell takes part in run shaping. Cells drawn by another path
-/// (combining clusters, braille, box drawing, images, sized blocks) or hidden
-/// this blink phase are excluded so a run never crosses them.
+#[derive(Clone, Copy)]
+struct RowSelection {
+  span:           Option<(usize, usize)>,
+  focused_search: Option<(usize, usize)>,
+}
+
+#[expect(
+  clippy::cast_possible_wrap,
+  clippy::cast_possible_truncation,
+  reason = "glyph ink maps bounded pixel coordinates to cell columns"
+)]
+impl RowSelection {
+  fn contains(self, x: usize) -> bool {
+    in_span(self.span, x) && !in_span(self.focused_search, x)
+  }
+
+  fn visible(self, cols: usize) -> bool {
+    self.span.is_some_and(|(lo, hi)| {
+      lo < cols
+        && !self.focused_search.is_some_and(|(focus_lo, focus_hi)| {
+          focus_lo <= lo && hi.min(cols - 1) <= focus_hi
+        })
+    })
+  }
+
+  // Wide glyphs and sized blocks share ink across multiple physical cells,
+  // but a selection or focused search hit can cut through their footprint.
+  fn ink(
+    self,
+    theme: &Theme,
+    colors: (Rgb, Rgb),
+    (col, left): (usize, i32),
+    width: u32,
+    cols: u32,
+  ) -> impl Fn(i32) -> Rgb {
+    let (fg, bg) = colors;
+    let selected_fg = if self.span.is_some() {
+      theme.selection_colors(fg, bg).0
+    } else {
+      fg
+    };
+    let lead_fg = if self.contains(col) { selected_fg } else { fg };
+    let width = width as i32;
+    let extent = left..left + cols as i32 * width;
+    let pixel_span = |(lo, hi): (usize, usize)| {
+      let edge = |col_boundary: usize| {
+        let offset = col_boundary.saturating_sub(col).min(cols as usize);
+        left + offset as i32 * width
+      };
+      edge(lo)..edge(hi.saturating_add(1))
+    };
+    let selected = self
+      .span
+      .filter(|&(lo, hi)| {
+        cols > 1 && fg != selected_fg && hi >= col && lo < col + cols as usize
+      })
+      .map(pixel_span);
+    let focused = selected.as_ref().and(self.focused_search).map(pixel_span);
+    move |px| {
+      if let Some(span) = &selected
+        && extent.contains(&px)
+      {
+        if span.contains(&px)
+          && !focused.as_ref().is_some_and(|s| s.contains(&px))
+        {
+          selected_fg
+        } else {
+          fg
+        }
+      } else {
+        lead_fg
+      }
+    }
+  }
+}
+
+fn in_span(span: Option<(usize, usize)>, x: usize) -> bool {
+  span.is_some_and(|(lo, hi)| (lo..=hi).contains(&x))
+}
+
+fn wide_lead(cells: &[Cell], x: usize) -> bool {
+  cells
+    .get(x + 1)
+    .is_some_and(|next| next.flags.contains(Flags::WIDE_CONT))
+    && cells[x].is_wide_lead()
+}
+
+/// Whether a cell takes part in run shaping. Cells drawn by
+/// another path or whose text is currently invisible are excluded.
 fn shapeable(cell: &Cell, blink_on: bool, rapid_on: bool) -> bool {
   if cell.flags.contains(Flags::WIDE_CONT) || cell.sized.is_some() {
     return false;
@@ -78,7 +164,9 @@ fn shapeable(cell: &Cell, blink_on: bool, rapid_on: bool) -> bool {
   if cell.combining.is_some() || cell.c == PLACEHOLDER {
     return false;
   }
-  if blink_hidden(cell, blink_on, rapid_on) {
+  if cell.flags.contains(Flags::HIDDEN)
+    || blink_hidden(cell, blink_on, rapid_on)
+  {
     return false;
   }
   !is_braille(cell.c) && !is_geometric(cell.c)
@@ -236,22 +324,34 @@ impl Renderer {
     let abs = grid.view_to_abs(y);
     let cells = grid.view_row(y);
     let search = grid.search_spans_on(abs);
-    let match_at = |x: usize| -> Option<bool> {
-      search
+    let selection = RowSelection {
+      span:           grid.selection_span_on(abs),
+      focused_search: search
         .iter()
-        .find(|(lo, hi, _)| x >= *lo && x <= *hi)
-        .map(|(_, _, current)| *current)
+        .find(|(_, _, current)| *current)
+        .map(|&(lo, hi, _)| (lo, hi)),
     };
-    let selection = grid.selection_span_on(abs);
-    // Focused match > selection > other match > the cell's own bg.
+    // Focused match > selection > other match > the cell's own colors.
     let bg_at = |x: usize, cell: &Cell| {
-      match match_at(x) {
-        Some(true) => theme.current_match_bg,
-        _ if selection.is_some_and(|(lo, hi)| (lo..=hi).contains(&x)) => {
-          theme.selection_bg
-        },
-        Some(false) => theme.match_bg,
-        None => cell_colors(cell, theme).1,
+      let (bg, selected) = if in_span(selection.focused_search, x) {
+        (theme.current_match_bg, false)
+      } else if in_span(selection.span, x) {
+        let (fg, bg) = cell_colors(cell, theme);
+        (theme.selection_colors(fg, bg).1, true)
+      } else if search.iter().any(|&(lo, hi, _)| (lo..=hi).contains(&x)) {
+        (theme.match_bg, false)
+      } else {
+        (cell_colors(cell, theme).1, false)
+      };
+      // A highlight stays opaque even if it happens to match the glass color.
+      (bg, bg != theme.bg || (selected && !opaque_bg))
+    };
+    let fg_at = |x: usize| {
+      let (fg, bg) = cell_colors(&cells[x], theme);
+      if selection.contains(x) {
+        theme.selection_colors(fg, bg).0
+      } else {
+        fg
       }
     };
     let blank = Cell::default();
@@ -261,8 +361,8 @@ impl Renderer {
       .take(cols)
       .enumerate()
     {
-      let bg = bg_at(x, cell);
-      if bg != theme.bg {
+      let (bg, fill) = bg_at(x, cell);
+      if fill {
         canvas.fill_rect(
           pad_x + x as i32 * m.width as i32,
           row_top,
@@ -288,7 +388,15 @@ impl Renderer {
     // Shape the row's runs up front so the draw loop can place ligature glyphs
     // and skip the cells they absorb.
     let plan = if self.fonts.ligatures() {
-      self.plan_shaping(cells, cols, blink_on, rapid_on)
+      let tinted =
+        theme.selection_can_tint() && selection.visible(cols.min(cells.len()));
+      self.plan_shaping(
+        cells,
+        cols,
+        blink_on,
+        rapid_on,
+        tinted.then_some(&fg_at),
+      )
     } else {
       ShapePlan::default()
     };
@@ -306,7 +414,9 @@ impl Renderer {
     };
 
     for (x, cell) in cells.iter().take(cols).enumerate() {
-      if cell.flags.contains(Flags::WIDE_CONT) {
+      if cell.flags.contains(Flags::WIDE_CONT)
+        || cell.flags.contains(Flags::HIDDEN)
+      {
         continue;
       }
       // Text-sizing (OSC 66) blocks are drawn from their per-row left edge,
@@ -314,10 +424,17 @@ impl Renderer {
       if let Some(sized) = &cell.sized {
         if sized.dx == 0
           && let Some((lead, dy)) = grid.sized_lead(y, x)
+          && !lead.flags.contains(Flags::HIDDEN)
         {
           let origin_x = pad_x + x as i32 * m.width as i32;
-          let (fg, _) = cell_colors(lead, theme);
-          self.draw_sized(&mut canvas, lead, dy, (origin_x, row_top), m, fg);
+          let ink = selection.ink(
+            theme,
+            cell_colors(lead, theme),
+            (x, origin_x),
+            m.width,
+            u32::from(sized.cols),
+          );
+          self.draw_sized(&mut canvas, lead, dy, (origin_x, row_top), m, ink);
         }
         continue;
       }
@@ -329,8 +446,17 @@ impl Renderer {
       if cell.c == PLACEHOLDER {
         continue;
       }
-      let (fg, _) = cell_colors(cell, theme);
+      let colors = cell_colors(cell, theme);
       let origin_x = pad_x + x as i32 * m.width as i32;
+      let wide = wide_lead(cells, x);
+      let ink = selection.ink(
+        theme,
+        colors,
+        (x, origin_x),
+        m.width,
+        if wide { 2 } else { 1 },
+      );
+      let fg = ink(origin_x);
       let style = cell_style(cell);
       // A cell carrying combining marks is shaped as a cluster so the
       // marks land where the font's GPOS table wants them. Shaping returns
@@ -346,12 +472,8 @@ impl Renderer {
         let sub = self.sub_mode(opaque_bg);
         // HarfBuzz placed any marks against the base's natural advance, so
         // narrowing the base would strand them.
-        let fit = (shaped.glyphs.len() == 1).then(|| {
-          let wide = cells
-            .get(x + 1)
-            .is_some_and(|next| next.flags.contains(Flags::WIDE_CONT));
-          if wide { 2 } else { 1 }
-        });
+        let fit =
+          (shaped.glyphs.len() == 1).then_some(if wide { 2 } else { 1 });
         let room = fit.map_or(1, |_| room_at(x));
         for placed in &shaped.glyphs {
           if let Ok(glyph) = self.fonts.glyph_indexed(
@@ -368,7 +490,7 @@ impl Renderer {
               origin_x + placed.x,
               row_top,
               placed.y,
-              fg,
+              &ink,
               sub,
             );
           }
@@ -389,7 +511,7 @@ impl Renderer {
         let sub = self.sub_mode(opaque_bg);
         // A ligature keeps its natural width across the cells it covers.
         let lone = sc.glyphs.len() == 1 && !plan.covered.contains(&(x + 1));
-        let fit = lone.then_some(1);
+        let fit = lone.then_some(if wide { 2 } else { 1 });
         let room = fit.map_or(1, |_| room_at(x));
         for &(gid, gx, gy) in &sc.glyphs {
           if let Ok(glyph) =
@@ -404,7 +526,7 @@ impl Renderer {
               origin_x + gx,
               row_top,
               gy,
-              fg,
+              &ink,
               sub,
             );
           }
@@ -420,7 +542,7 @@ impl Renderer {
             room_at(x),
             origin_x,
             row_top,
-            fg,
+            &ink,
             opaque_bg,
           );
         }
@@ -428,13 +550,14 @@ impl Renderer {
         // base using each mark glyph's own bearings.
         if let Some(marks) = &cell.combining {
           for mark in marks.chars() {
-            self.draw_glyph(
+            self.draw_glyph_within(
               &mut canvas,
               mark,
               style,
+              1,
               origin_x,
               row_top,
-              fg,
+              &ink,
               opaque_bg,
             );
           }
@@ -589,7 +712,13 @@ impl Renderer {
       if x < 0 || x as usize + m.width as usize > width {
         break;
       }
-      canvas.fill_rect(x, row_top, m.width, m.height, theme.selection_bg);
+      canvas.fill_rect(
+        x,
+        row_top,
+        m.width,
+        m.height,
+        theme.selection_color(Plane::Bg),
+      );
       if c != ' ' {
         self.draw_glyph(&mut canvas, c, style, x, row_top, theme.fg, true);
       }
@@ -637,7 +766,10 @@ impl Renderer {
       CursorShape::Block => {
         canvas.fill_rect(x0, top, m.width, m.height, color);
         let cell = grid.cell(cx, cy);
-        if cell.c != ' ' && !cell.flags.contains(Flags::WIDE_CONT) {
+        if cell.c != ' '
+          && !cell.flags.contains(Flags::WIDE_CONT)
+          && !cell.flags.contains(Flags::HIDDEN)
+        {
           let (_, bg) = cell_colors(cell, theme);
           self.draw_glyph(canvas, cell.c, cell_style(cell), x0, top, bg, true);
         }
@@ -662,40 +794,46 @@ impl Renderer {
     }
   }
 
-  /// Shape the row's text into a [`ShapePlan`]. Consecutive shapeable cells of
-  /// one style form a run shaped together; each glyph is bound to the cell of
-  /// its cluster, and cells a ligature absorbed are recorded as covered so the
-  /// draw loop skips them. Cells the shaping face does not cover fall through
-  /// to the per-cell path, which does its own fontconfig fallback.
+  /// Shape runs of one style, splitting by foreground when selection can tint.
+  /// Record cells absorbed by ligatures so the draw loop skips them. Cells
+  /// the shaping face does not cover fall back to the per-cell font path.
   fn plan_shaping(
     &mut self,
     cells: &[Cell],
     cols: usize,
     blink_on: bool,
     rapid_on: bool,
+    fg_at: Option<&impl Fn(usize) -> Rgb>,
   ) -> ShapePlan {
     let mut plan = ShapePlan::default();
     let cols = cols.min(cells.len());
+    let eligible = |x| shapeable(&cells[x], blink_on, rapid_on);
     let mut x = 0;
     while x < cols {
-      if !shapeable(&cells[x], blink_on, rapid_on) {
+      if !eligible(x) {
         x += 1;
         continue;
       }
       let style = cell_style(&cells[x]);
-      let mut text = String::new();
-      let mut offsets: Vec<(usize, usize)> = Vec::new();
+      let fg = fg_at.map(|at| at(x));
+      let start = x;
+      x += 1;
       while x < cols
-        && shapeable(&cells[x], blink_on, rapid_on)
+        && eligible(x)
         && cell_style(&cells[x]) == style
+        && fg_at.is_none_or(|at| Some(at(x)) == fg)
       {
-        offsets.push((text.len(), x));
-        text.push(cells[x].c);
         x += 1;
       }
       // A lone cell cannot ligate, so leave it to the cheaper per-cell path.
-      if offsets.len() < 2 {
+      if x - start == 1 {
         continue;
+      }
+      let mut text = String::with_capacity(x - start);
+      let mut offsets = Vec::with_capacity(x - start);
+      for (offset, cell) in cells[start..x].iter().enumerate() {
+        offsets.push((text.len(), start + offset));
+        text.push(cell.c);
       }
       let Some(run) = self.fonts.shape_run(&text, style) else {
         continue;
@@ -743,7 +881,16 @@ impl Renderer {
     fg: Rgb,
     opaque: bool,
   ) {
-    self.draw_glyph_within(canvas, c, style, 1, origin_x, cell_top, fg, opaque);
+    self.draw_glyph_within(
+      canvas,
+      c,
+      style,
+      1,
+      origin_x,
+      cell_top,
+      |_| fg,
+      opaque,
+    );
   }
 
   /// [`Self::draw_glyph`] for a glyph that may widen to `room` cells.
@@ -759,7 +906,7 @@ impl Renderer {
     room: u32,
     origin_x: i32,
     cell_top: i32,
-    fg: Rgb,
+    ink: impl Fn(i32) -> Rgb,
     opaque: bool,
   ) {
     let m = self.fonts.metrics();
@@ -771,7 +918,7 @@ impl Renderer {
         return;
       },
     };
-    blit_glyph(canvas, glyph, m, origin_x, cell_top, 0, fg, sub);
+    blit_glyph(canvas, glyph, m, origin_x, cell_top, 0, ink, sub);
   }
 
   /// Draw the slice of a text-sizing (`OSC 66`) block that falls in one row.
@@ -789,7 +936,7 @@ impl Renderer {
     dy: usize,
     pos: (i32, i32),
     m: CellMetrics,
-    fg: Rgb,
+    ink: impl Fn(i32) -> Rgb,
   ) {
     let (block_left_x, row_top) = pos;
     let Some(s) = lead.sized.as_deref() else {
@@ -836,7 +983,9 @@ impl Renderer {
       if c != ' '
         && let Ok(glyph) = self.fonts.glyph_scaled(c, style, scale)
       {
-        blit_glyph_clipped(canvas, &glyph, pen_x, baseline, clip, fg, render_h);
+        blit_glyph_clipped(
+          canvas, &glyph, pen_x, baseline, clip, &ink, render_h,
+        );
       }
       pen_x += advance;
     }

@@ -272,15 +272,23 @@ pub enum AlphaBlending {
   LinearCorrected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SelectionMode {
+  #[default]
+  Highlight,
+  Invert,
+}
+
 /// `[colors]`: foreground/background, the 16 base palette entries, and accents.
-/// Each value is an X11 colour spec (`#rrggbb` or `rgb:rr/gg/bb`); unset
-/// entries keep the built-in default.
+/// Colour entries are X11 colour specs (`#rrggbb` or `rgb:rr/gg/bb`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Colors {
   pub foreground:               Option<String>,
   pub background:               Option<String>,
   pub cursor:                   Option<String>,
+  pub selection_mode:           SelectionMode,
   pub selection_foreground:     Option<String>,
   pub selection_background:     Option<String>,
   /// The eight regular palette entries (indices 0-7).
@@ -654,6 +662,46 @@ mod tests {
     // Unset keys keep defaults; unknown tables/keys are ignored.
     assert_eq!(c.main.term, "beer");
     assert_eq!(c.scrollback.lines, 10_000);
+  }
+
+  #[test]
+  fn selection_mode_merge_preserves_color_overrides() {
+    let mut layers: toml::Value = toml::from_str(
+      r##"[colors]
+selection-mode = "invert"
+selection-background = "#123456""##,
+    )
+    .unwrap();
+    let foreground_layer = toml::from_str(
+      r##"[colors]
+selection-foreground = "#abcdef""##,
+    )
+    .unwrap();
+    deep_merge(&mut layers, &foreground_layer);
+    let inverted: Config = layers.clone().try_into().unwrap();
+    assert_eq!(inverted.colors.selection_mode, SelectionMode::Invert);
+    assert_eq!(
+      inverted.colors.selection_background.as_deref(),
+      Some("#123456")
+    );
+    assert_eq!(
+      inverted.colors.selection_foreground.as_deref(),
+      Some("#abcdef")
+    );
+
+    let mode_layer =
+      toml::from_str("[colors]\nselection-mode = 'highlight'").unwrap();
+    deep_merge(&mut layers, &mode_layer);
+    let highlighted: Config = layers.try_into().unwrap();
+    assert_eq!(highlighted.colors.selection_mode, SelectionMode::Highlight);
+    assert_eq!(
+      highlighted.colors.selection_background.as_deref(),
+      Some("#123456")
+    );
+    assert_eq!(
+      highlighted.colors.selection_foreground.as_deref(),
+      Some("#abcdef")
+    );
   }
 
   #[test]

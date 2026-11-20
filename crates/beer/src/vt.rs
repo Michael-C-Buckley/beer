@@ -42,7 +42,7 @@ use crate::{
     Rect,
     Underline,
   },
-  theme::{Rgb, Theme},
+  theme::{Plane, Rgb, Theme},
 };
 
 /// A clipboard request from the application (OSC 52), for the front-end to act
@@ -793,8 +793,8 @@ impl Term {
       let rgb = match kind {
         Dynamic::Fg => self.theme.fg,
         Dynamic::Bg => self.theme.bg,
-        Dynamic::SelBg => self.theme.selection_bg,
-        Dynamic::SelFg => self.theme.selection_fg.unwrap_or(self.theme.fg),
+        Dynamic::SelBg => self.theme.selection_color(Plane::Bg),
+        Dynamic::SelFg => self.theme.selection_color(Plane::Fg),
       };
       let code = match kind {
         Dynamic::Fg => "10",
@@ -807,8 +807,8 @@ impl Term {
       match kind {
         Dynamic::Fg => self.theme.fg = rgb,
         Dynamic::Bg => self.theme.bg = rgb,
-        Dynamic::SelBg => self.theme.selection_bg = rgb,
-        Dynamic::SelFg => self.theme.selection_fg = Some(rgb),
+        Dynamic::SelBg => self.theme.set_selection_color(Plane::Bg, rgb),
+        Dynamic::SelFg => self.theme.set_selection_color(Plane::Fg, rgb),
       }
       self.mark_theme_changed();
     }
