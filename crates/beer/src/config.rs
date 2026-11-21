@@ -1,6 +1,4 @@
-//! User configuration: a TOML file at `$XDG_CONFIG_HOME/beer/beer.toml`
-//! deserialized into a typed [`Config`]. A missing file uses defaults; a
-//! malformed one warns and falls back to defaults rather than failing to start.
+//! User configuration loaded from TOML files into a typed [`Config`].
 
 use std::{
   collections::HashMap,
@@ -10,6 +8,7 @@ use std::{
 };
 
 use serde::Deserialize;
+use toml::{Value, de::Error as TomlError};
 
 /// Top-level configuration. Unknown keys are ignored so a config written for a
 /// newer beer still loads.
@@ -530,8 +529,8 @@ pub struct Security {
 
 impl Config {
   /// Load configuration from `paths`, merging later files over earlier ones.
-  /// When `paths` is empty, falls back to the default config path.
-  /// Any read/parse failure in a file logs a warning and skips that file.
+  /// An empty list falls back to the default config path.
+  /// Files that cannot be read or deserialized log a warning and are skipped.
   pub fn load(paths: &[PathBuf]) -> Self {
     let resolved = if paths.is_empty() {
       match default_path().filter(|p| p.exists()) {
@@ -542,10 +541,6 @@ impl Config {
       paths.to_vec()
     };
 
-    // Read + parse + report-unknown-keys in a single pass per file so each
-    // file hits disk only once. Parse errors skip the file; unknown-key
-    // warnings are best-effort (deserialization failures in serde_ignored
-    // mean only the unknown-key check is lost, not the actual config load).
     let mut merged = toml::Value::Table(toml::Table::new());
     for path in &resolved {
       let text = match fs::read_to_string(path) {
@@ -555,8 +550,7 @@ impl Config {
           continue;
         },
       };
-      report_unknown_keys(&text, path);
-      let value = match toml::from_str::<toml::Value>(&text) {
+      let value = match parse_layer(&text, path) {
         Ok(v) => v,
         Err(err) => {
           tracing::warn!("config {}: {err}; skipping", path.display());
@@ -566,8 +560,7 @@ impl Config {
       deep_merge(&mut merged, &value);
     }
 
-    let serialized = toml::to_string(&merged).unwrap_or_default();
-    let config = match toml::from_str(&serialized) {
+    let config = match merged.try_into() {
       Ok(c) => c,
       Err(err) => {
         tracing::warn!("config deserialize: {err}; using defaults");
@@ -597,27 +590,14 @@ fn deep_merge(base: &mut toml::Value, overlay: &toml::Value) {
   }
 }
 
-/// Parse `text` through `serde_ignored` with `Config` as the target so a typo'd
-/// key (`font-sze`) is reported instead of silently dropped, while still
-/// loading so unknown keys remain tolerated for forward-compatibility.
-fn report_unknown_keys(text: &str, path: &Path) {
-  let Ok(de) = toml::Deserializer::parse(text) else {
-    return;
-  };
-  match serde_ignored::deserialize(de, |key| {
+/// Validate the layer and report unknown keys before merging its raw values.
+/// Only values present in the file should override earlier layers.
+fn parse_layer(text: &str, path: &Path) -> Result<Value, TomlError> {
+  let de = toml::Deserializer::parse(text)?;
+  let _: Config = serde_ignored::deserialize(de, |key| {
     tracing::warn!("config {}: unknown key `{key}` ignored", path.display());
-  })
-  .map(|_: Config| ())
-  {
-    Ok(()) => {},
-    Err(err) => {
-      tracing::warn!(
-        "config {}: unknown-key check failed ({err}); typo warnings may be \
-         missing",
-        path.display(),
-      );
-    },
-  }
+  })?;
+  toml::from_str(text)
 }
 
 /// `$XDG_CONFIG_HOME/beer/beer.toml`, or `~/.config/beer/beer.toml`.
@@ -631,6 +611,8 @@ fn default_path() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+  use std::process;
+
   use super::*;
 
   #[test]
@@ -727,26 +709,27 @@ selection-foreground = "#abcdef""##,
   }
 
   #[test]
-  #[expect(
-    clippy::absolute_paths,
-    reason = "the test intentionally exercises the host temporary-directory \
-              API"
-  )]
-  fn load_reads_a_file_with_table_headers() {
-    // `Config::load` must parse the whole document, not a single TOML value.
-    // `str::parse::<toml::Value>()` reads only one value and rejects a leading
-    // `[table]` header ("unexpected content").
-    let path = std::env::temp_dir()
-      .join(format!("beer-config-{}.toml", std::process::id()));
-    std::fs::write(
-      &path,
+  fn load_skips_invalid_layers_without_losing_valid_settings() {
+    let base_layer =
+      env::temp_dir().join(format!("beer-config-{}.toml", process::id()));
+    let invalid_layer = base_layer.with_extension("invalid.toml");
+    fs::write(
+      &base_layer,
       "[main]\nfont = \"JetBrains Mono\"\nfont-size = \
        20\n\n[colors]\nbackground = \"#171717\"\nalpha = 0.8\n",
     )
     .unwrap();
-    let c = Config::load(std::slice::from_ref(&path));
-    let _ = std::fs::remove_file(&path);
-    assert_eq!(c.main.font, "JetBrains Mono");
-    assert_eq!(c.main.font_size, 20);
+    fs::write(
+      &invalid_layer,
+      "[main]\nfont-size = '24'\nfont = 'rejected'\n",
+    )
+    .unwrap();
+    let layers = [base_layer, invalid_layer];
+    let config = Config::load(&layers);
+    for layer in layers {
+      fs::remove_file(layer).unwrap();
+    }
+    assert_eq!(config.main.font, "JetBrains Mono");
+    assert_eq!(config.main.font_size, 20);
   }
 }
