@@ -4,6 +4,7 @@ use std::{
   collections::HashMap,
   env,
   fs,
+  io::ErrorKind,
   path::{Path, PathBuf},
 };
 
@@ -529,20 +530,25 @@ pub struct Security {
 
 impl Config {
   /// Load configuration from `paths`, merging later files over earlier ones.
-  /// An empty list falls back to the default config path.
+  /// An empty list discovers the default file and its `beer.d` drop-ins.
   /// Files that cannot be read or deserialized log a warning and are skipped.
   pub fn load(paths: &[PathBuf]) -> Self {
+    let defaults;
     let resolved = if paths.is_empty() {
-      match default_path().filter(|p| p.exists()) {
-        Some(p) => vec![p],
-        None => return Self::default(),
-      }
+      let Some(dir) = default_dir() else {
+        return Self::default();
+      };
+      defaults = default_paths(&dir);
+      defaults.as_slice()
     } else {
-      paths.to_vec()
+      paths
     };
+    if resolved.is_empty() {
+      return Self::default();
+    }
 
     let mut merged = toml::Value::Table(toml::Table::new());
-    for path in &resolved {
+    for path in resolved {
       let text = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(err) => {
@@ -600,18 +606,59 @@ fn parse_layer(text: &str, path: &Path) -> Result<Value, TomlError> {
   toml::from_str(text)
 }
 
-/// `$XDG_CONFIG_HOME/beer/beer.toml`, or `~/.config/beer/beer.toml`.
-fn default_path() -> Option<PathBuf> {
+/// `$XDG_CONFIG_HOME/beer`, or `~/.config/beer`.
+fn default_dir() -> Option<PathBuf> {
   if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
-    return Some(PathBuf::from(dir).join("beer/beer.toml"));
+    return Some(PathBuf::from(dir).join("beer"));
   }
   let home = env::var_os("HOME")?;
-  Some(PathBuf::from(home).join(".config/beer/beer.toml"))
+  Some(PathBuf::from(home).join(".config/beer"))
+}
+
+fn default_paths(dir: &Path) -> Vec<PathBuf> {
+  let main = dir.join("beer.toml");
+  let drop_ins = dir.join("beer.d");
+  let mut paths = Vec::new();
+  if main.exists() {
+    paths.push(main);
+  }
+  let first_drop_in = paths.len();
+  match fs::read_dir(&drop_ins) {
+    Ok(entries) => {
+      for entry in entries {
+        match entry {
+          Ok(entry) => {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "toml")
+              && path.is_file()
+            {
+              paths.push(path);
+            }
+          },
+          Err(err) => {
+            tracing::warn!(
+              "read config entry in {}: {err}",
+              drop_ins.display()
+            );
+          },
+        }
+      }
+      paths[first_drop_in..].sort_unstable();
+    },
+    Err(err) if err.kind() == ErrorKind::NotFound => {},
+    Err(err) => {
+      tracing::warn!("read config directory {}: {err}", drop_ins.display());
+    },
+  }
+  paths
 }
 
 #[cfg(test)]
 mod tests {
-  use std::process;
+  use std::{
+    process,
+    time::{SystemTime, UNIX_EPOCH},
+  };
 
   use super::*;
 
@@ -706,6 +753,49 @@ selection-foreground = "#abcdef""##,
     assert!(unknown.iter().any(|k| k == "made-up"), "{unknown:?}");
     // ...yet the valid key still loaded.
     assert_eq!(c.main.font, "JetBrains Mono");
+  }
+
+  #[test]
+  fn loads_drop_ins_in_filename_order() {
+    let config_dir = env::temp_dir().join(format!(
+      "beer-drop-ins-{}-{}",
+      process::id(),
+      SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos(),
+    ));
+    let base_config = config_dir.join("beer.toml");
+    let drop_in_dir = config_dir.join("beer.d");
+    fs::create_dir_all(drop_in_dir.join("nested.toml")).unwrap();
+    fs::write(&base_config, "[main]\nfont-size = 12\nterm = 'base'\n").unwrap();
+    let earlier_fragment = drop_in_dir.join("10-font.toml");
+    let later_fragment = drop_in_dir.join("90-font.toml");
+    fs::write(&later_fragment, "[main]\nfont-size = 24\n").unwrap();
+    fs::write(&earlier_fragment, "[main]\nfont-size = 18\n").unwrap();
+    fs::write(
+      drop_in_dir.join("95-invalid.toml"),
+      "[main]\nfont-size = '24'\nterm = 'rejected'\n",
+    )
+    .unwrap();
+    fs::write(drop_in_dir.join("99-font.bak"), "[main]\nfont-size = 30\n")
+      .unwrap();
+    fs::write(
+      drop_in_dir.join("nested.toml/99-font.toml"),
+      "[main]\nfont-size = 32\n",
+    )
+    .unwrap();
+
+    let with_base = Config::load(&default_paths(&config_dir));
+    fs::remove_file(&base_config).unwrap();
+    fs::remove_file(&later_fragment).unwrap();
+    fs::rename(&earlier_fragment, drop_in_dir.join("20-font.toml")).unwrap();
+    let drop_ins_only = Config::load(&default_paths(&config_dir));
+    fs::remove_dir_all(&config_dir).unwrap();
+
+    assert_eq!(with_base.main.font_size, 24);
+    assert_eq!(with_base.main.term, "base");
+    assert_eq!(drop_ins_only.main.font_size, 18);
   }
 
   #[test]

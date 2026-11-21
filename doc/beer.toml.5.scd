@@ -6,14 +6,15 @@ beer.toml - configuration file for _beer_(1)
 
 # DESCRIPTION
 
-*beer* reads a TOML configuration file from
-_$XDG_CONFIG_HOME/beer/beer.toml_, falling back to
-_~/.config/beer/beer.toml_. The *--config* flag (repeatable, later files
-override earlier ones) and the *BEER_CONFIG* environment variable (colon-
-separated paths, lowest priority) can supply additional files. A missing
-file uses the built-in defaults; a malformed file is reported and the defaults
-are used. Unknown keys are ignored, so a file written for a newer *beer* still
-loads.
+By default, *beer* reads _beer.toml_ from _$XDG_CONFIG_HOME/beer/_ (or
+_~/.config/beer/_ if *XDG_CONFIG_HOME* is unset or empty), then loads the
+_\*.toml_ files in that directory's _beer.d/_ subdirectory in filename order.
+Later files override earlier settings. Drop-ins load even without _beer.toml_.
+
+Paths supplied through *BEER_CONFIG* (colon-separated) or *--config*
+(repeatable) bypass default discovery, including _beer.d/_. Paths from
+*BEER_CONFIG* are loaded before paths from *--config*. Settings not supplied
+by the loaded files use their built-in defaults. Unknown keys are ignored.
 
 Colours are X11 specs: either _#rrggbb_ or _rgb:rr/gg/bb_ (1-4 hex digits per
 channel).

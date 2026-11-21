@@ -41,8 +41,8 @@ hosting multiple Wayland windows.
 - Standalone and daemon modes: a resident server can host multiple windows,
   while clients forward launch state over a private or socket-activated Unix
   listener.
-- Demand-driven blink, animation, and IPC timers: an idle terminal does not
-  keep periodic event-loop wakeups armed.
+- Demand-driven blink, animation, and IPC timers: an idle terminal does not keep
+  periodic event-loop wakeups armed.
 
 ## Build
 
@@ -76,8 +76,8 @@ For a bare Cargo build, install the entry for your user from the checkout:
 tic -x -o ~/.terminfo terminfo/beer.info
 ```
 
-SSH passes the terminal name when allocating a PTY, so install the same entry
-on the remote host if it is missing there. If you can't install it, set
+SSH passes the terminal name when allocating a PTY, so install the same entry on
+the remote host if it is missing there. If you can't install it, set
 `term = "xterm-256color"` under `[main]` in `beer.toml` for compatibility.
 
 ## Run
@@ -119,10 +119,15 @@ restricted to the current user.
 
 ## Configuration
 
-By default, `beer` reads `$XDG_CONFIG_HOME/beer/beer.toml`, or, if
-`XDG_CONFIG_HOME` is unset `~/.config/beer/beer.toml`. If the configuration file
-is missing, then Beer uses its defaults. A malformed file logs a warning and
-falls back to defaults. Unknown keys are ignored for forward compatibility.
+By default, Beer reads `beer.toml` from `$XDG_CONFIG_HOME/beer/` (or
+`~/.config/beer/` if `XDG_CONFIG_HOME` is unset or empty), then loads `*.toml`
+files from its `beer.d/` subdirectory in filename order. Later files override
+earlier settings. Drop-ins load even without `beer.toml`.
+
+Paths supplied through `BEER_CONFIG` (colon-separated) or `--config`
+(repeatable) bypass both default locations. Beer loads `BEER_CONFIG` paths
+before `--config` paths. Settings not supplied by the loaded files use their
+built-in defaults. Unknown keys are ignored.
 
 Example:
 
