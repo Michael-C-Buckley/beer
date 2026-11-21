@@ -30,7 +30,7 @@ use crate::{
   ipc,
   pty::Pty,
   render::{BarLayout, Renderer, TabLabel},
-  vt::{ClipboardOp, Notification, Term},
+  vt::{ClipboardOp, Notification, ResizeReport, Term},
 };
 
 mod callbacks;
@@ -94,13 +94,15 @@ struct SelectionPress {
 
 /// The terminal behind one window: its pty, parser, and VT state.
 struct Session {
-  pty:         Pty,
-  parser:      vte::Parser,
-  term:        Term,
-  cell:        (u16, u16),
+  pty:             Pty,
+  parser:          vte::Parser,
+  term:            Term,
+  cell:            (u16, u16),
   /// Input bytes waiting for the PTY; a nonempty queue owns a write watch.
-  input:       VecDeque<u8>,
-  write_token: Option<u64>,
+  input:           VecDeque<u8>,
+  /// Latest resize notification that did not fit in the input queue.
+  deferred_resize: Option<ResizeReport>,
+  write_token:     Option<u64>,
 }
 
 struct TouchState {

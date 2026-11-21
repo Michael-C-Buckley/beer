@@ -25,7 +25,7 @@ use crate::{
   ipc,
   pty::{Pty, SpawnOptions},
   theme::Theme,
-  vt::{Progress, Term},
+  vt::{Progress, ResizeReport, Term},
 };
 
 const PTY_READ_BUDGET: Duration = Duration::from_millis(4);
@@ -122,6 +122,7 @@ impl App {
       term,
       cell,
       input: VecDeque::new(),
+      deferred_resize: None,
       write_token: Some(write_token),
     });
     self.update_activity_timers(ctx);
@@ -157,7 +158,7 @@ impl App {
       if tab.session.as_ref().is_some_and(|s| !s.has_size(size)) {
         tab.pending_resize = Some(size);
         if !tab.sync_active() {
-          tab.apply_pending_resize();
+          tab.apply_pending_resize(ctx);
         }
       }
     }
@@ -467,6 +468,21 @@ impl Session {
     }
   }
 
+  fn send_resize_report(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    report: ResizeReport,
+  ) {
+    let bytes = report.as_bytes();
+    if self.deferred_resize.is_some()
+      || self.input.len() + bytes.len() > MAX_PENDING_INPUT
+    {
+      self.deferred_resize = Some(report);
+    } else {
+      self.send_input(ctx, &[bytes]);
+    }
+  }
+
   /// Keep an input event intact when rejecting it under sustained backpressure.
   pub(super) fn send_input(
     &mut self,
@@ -479,7 +495,7 @@ impl Session {
     let demand = chunks
       .iter()
       .fold(self.input.len(), |n, chunk| n.saturating_add(chunk.len()));
-    if demand > MAX_PENDING_INPUT {
+    if demand > MAX_PENDING_INPUT || self.deferred_resize.is_some() {
       tracing::debug!("pty input queue full; discarding new input");
       return;
     }
@@ -526,8 +542,15 @@ impl Session {
         Err(err) => {
           tracing::debug!("write to pty: {err}");
           self.input.clear();
+          self.deferred_resize = None;
         },
       }
+    }
+    if let Some(report) = self.deferred_resize.as_ref()
+      && self.input.len() + report.as_bytes().len() <= MAX_PENDING_INPUT
+    {
+      self.input.extend(report.as_bytes());
+      self.deferred_resize = None;
     }
     if self.input.is_empty() {
       ctx.unwatch(token);
@@ -542,6 +565,7 @@ impl Session {
       ctx.unwatch(token);
     }
     self.input = VecDeque::new();
+    self.deferred_resize = None;
   }
 }
 
@@ -585,21 +609,30 @@ impl Tab {
     if let Some(session) = self.session.as_mut() {
       session.term.grid_mut().set_sync(false);
     }
-    self.apply_pending_resize();
+    self.apply_pending_resize(ctx);
   }
 
-  fn apply_pending_resize(&mut self) {
+  fn apply_pending_resize(&mut self, ctx: &mut dyn WindowCtx) {
     let (Some(size), Some(session)) =
       (self.pending_resize.take(), self.session.as_mut())
     else {
       return;
     };
     let GridSize { cols, rows, cell } = size;
-    session.term.resize(usize::from(cols), usize::from(rows));
+    let report = session.term.resize(
+      usize::from(cols),
+      usize::from(rows),
+      (u32::from(cell.0), u32::from(cell.1)),
+    );
     if let Err(err) = session.pty.resize(cols, rows, cell) {
       tracing::warn!("resize pty: {err}");
     }
     session.cell = cell;
+    // Readers can query the new PTY size as soon as the report arrives.
+    session.send_response(ctx);
+    if let Some(report) = report {
+      session.send_resize_report(ctx, report);
+    }
     self.resized_at = Some(Instant::now());
   }
 }

@@ -274,6 +274,7 @@ impl Perform for Term {
       (None, b'o') => self.gl = 3,
       (None, b'c') => {
         self.grid.hard_reset();
+        self.in_band_resize = false;
         self.g0 = Charset::Ascii;
         self.g1 = Charset::Ascii;
         self.g2 = Charset::Ascii;

@@ -92,6 +92,39 @@ fn reports_pixel_geometry_for_graphics_clients() {
 }
 
 #[test]
+fn in_band_resize_reports_current_and_changed_geometry() {
+  let mut t = Term::new(20, 4);
+  feed(&mut t, b"\x1b[?2048$p");
+  assert_eq!(t.take_response(), b"\x1b[?2048;2$y");
+  assert!(t.resize(15, 6, (8, 16)).is_none());
+
+  feed(&mut t, b"\x1b[?2048h");
+  feed(&mut t, b"\x1b[?2048h");
+  assert_eq!(
+    t.take_response(),
+    b"\x1b[48;6;15;96;120t\x1b[48;6;15;96;120t"
+  );
+  feed(&mut t, b"\x1b[?2048$p");
+  assert_eq!(t.take_response(), b"\x1b[?2048;1$y");
+  let report = t.resize(10, 5, (9, 18)).unwrap();
+  assert_eq!(report.as_bytes(), b"\x1b[48;5;10;90;90t");
+  let report = t.resize(10, 5, (10, 18)).unwrap();
+  assert_eq!(report.as_bytes(), b"\x1b[48;5;10;90;100t");
+  assert!(t.resize(10, 5, (10, 18)).is_none());
+
+  feed(&mut t, b"\x1b[?2048l");
+  assert!(t.resize(12, 8, (8, 16)).is_none());
+}
+
+#[test]
+fn reset_disables_in_band_resize() {
+  let mut t = Term::new(20, 4);
+  feed(&mut t, b"\x1b[?2048h\x1bc\x1b[?2048$p");
+  assert!(t.resize(10, 2, (8, 16)).is_none());
+  assert_eq!(t.take_response(), b"\x1b[48;4;20;64;160t\x1b[?2048;2$y");
+}
+
+#[test]
 fn kitty_unicode_placeholder_virtual_placement() {
   // Transmit + a virtual placement (U=1): no cells are stamped, but the
   // placement is registered for placeholder cells to reference.
@@ -321,7 +354,7 @@ fn feed_until_sync_end_leaves_next_update_for_resized_grid() {
   assert_eq!(terminal.grid().row_text(0), "       A");
   assert_eq!(terminal.grid().row_text(1), "");
 
-  terminal.resize(10, 2);
+  assert!(terminal.resize(10, 2, cell_px).is_none());
   terminal.feed(&mut parser, next_update, cell_px);
   assert!(terminal.grid().sync_active());
   assert_eq!(terminal.grid().row_text(1), "         B");

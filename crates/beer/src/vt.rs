@@ -92,6 +92,29 @@ pub enum CommandState {
   Done,
 }
 
+const RESIZE_REPORT_CAPACITY: usize = 49;
+
+/// A bounded DEC 2048 geometry report.
+pub struct ResizeReport {
+  bytes: [u8; RESIZE_REPORT_CAPACITY],
+  len:   usize,
+}
+
+impl ResizeReport {
+  fn new(rows: u32, cols: u32, height: u32, width: u32) -> Self {
+    // Four u32 fields need at most ten digits each, plus the CSI framing.
+    let mut bytes = [0; RESIZE_REPORT_CAPACITY];
+    let mut remaining = bytes.as_mut_slice();
+    let _ = write!(remaining, "\x1b[48;{rows};{cols};{height};{width}t");
+    let len = RESIZE_REPORT_CAPACITY - remaining.len();
+    Self { bytes, len }
+  }
+
+  pub(crate) fn as_bytes(&self) -> &[u8] {
+    &self.bytes[..self.len]
+  }
+}
+
 /// The terminal model: a grid plus the escape-sequence state around it.
 #[derive(Debug)]
 pub struct Term {
@@ -99,6 +122,8 @@ pub struct Term {
   title:                 Option<String>,
   title_stack:           Vec<Option<String>>,
   response:              Vec<u8>,
+  /// DEC mode 2048: send geometry changes over the PTY input stream.
+  in_band_resize:        bool,
   g0:                    Charset,
   g1:                    Charset,
   g2:                    Charset,
@@ -172,6 +197,7 @@ impl Term {
       title:                 None,
       title_stack:           Vec::new(),
       response:              Vec::new(),
+      in_band_resize:        false,
       g0:                    Charset::Ascii,
       g1:                    Charset::Ascii,
       g2:                    Charset::Ascii,
@@ -456,6 +482,12 @@ impl Term {
     };
   }
 
+  fn resize_report(&self) -> ResizeReport {
+    let (cw, ch) = self.cell_px;
+    let (rows, cols) = (self.grid.rows() as u32, self.grid.cols() as u32);
+    ResizeReport::new(rows, cols, rows * ch, cols * cw)
+  }
+
   /// The working directory last reported by the shell (OSC 7), if any.
   pub fn cwd(&self) -> Option<&str> {
     self.cwd.as_deref()
@@ -557,8 +589,21 @@ impl Term {
     &mut self.grid
   }
 
-  pub fn resize(&mut self, cols: usize, rows: usize) {
+  pub(crate) fn resize(
+    &mut self,
+    cols: usize,
+    rows: usize,
+    cell_px: (u32, u32),
+  ) -> Option<ResizeReport> {
+    let (cols, rows) = (cols.max(1), rows.max(1));
+    if (cols, rows, cell_px)
+      == (self.grid.cols(), self.grid.rows(), self.cell_px)
+    {
+      return None;
+    }
     self.grid.resize(cols, rows);
+    self.cell_px = cell_px;
+    self.in_band_resize.then(|| self.resize_report())
   }
 
   pub fn scroll_view(&mut self, delta: isize) {
@@ -659,6 +704,13 @@ impl Term {
         },
         (true, 2004) => self.grid.set_bracketed_paste(on),
         (true, 2026) => self.grid.set_sync(on),
+        (true, 2048) => {
+          if on {
+            let report = self.resize_report();
+            self.response.extend_from_slice(report.as_bytes());
+          }
+          self.in_band_resize = on;
+        },
         (true, 69) => self.grid.set_lr_margins_mode(on),
         _ => tracing::trace!("unhandled mode {code} private={private} on={on}"),
       }
@@ -941,6 +993,7 @@ impl Term {
       },
       (true, 2004) => set_reset(self.grid.bracketed_paste()),
       (true, 2026) => set_reset(self.grid.sync_active()),
+      (true, 2048) => set_reset(self.in_band_resize),
       (true, 69) => set_reset(self.grid.lr_margins_enabled()),
       (false, 4) => set_reset(self.grid.insert()),
       _ => 0,
