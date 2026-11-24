@@ -1,9 +1,9 @@
-use std::io::Cursor;
+use std::{env, fs, io::Cursor, path::Path, process};
 
-use beer_protocols::codec::base64_encode;
+use beer_protocols::{codec::base64_encode, graphics::Medium};
 
 use super::{
-  decode::{check_size, read_limited},
+  decode::{check_size, read_limited, read_source},
   *,
 };
 
@@ -278,4 +278,43 @@ fn animate_selects_current_frame() {
     !g.is_animating(),
     "selecting a frame does not start playback"
   );
+}
+
+fn file_cmd(medium: Medium) -> GraphicsCommand {
+  GraphicsCommand {
+    medium,
+    ..Default::default()
+  }
+}
+
+#[test]
+fn file_transfer_refuses_a_fifo() {
+  use rustix::fs::{CWD, FileType, Mode, mknodat};
+
+  let path = env::temp_dir().join(format!("beer-fifo-{}", process::id()));
+  mknodat(CWD, &path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)
+    .expect("make fifo");
+  // A plain open would block here until something writes to it.
+  let read = read_source(
+    &file_cmd(Medium::File),
+    path.to_str().expect("utf-8 path").as_bytes(),
+  );
+  let _ = fs::remove_file(&path);
+  assert!(read.is_err());
+}
+
+#[test]
+fn temp_file_outside_tmp_is_not_deleted() {
+  let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+  fs::create_dir_all(&target).expect("target dir");
+  let path = fs::canonicalize(&target)
+    .expect("canonical target dir")
+    .join(format!("tty-graphics-protocol-{}", process::id()));
+  fs::write(&path, b"x").expect("write file");
+  let name = format!("/tmp/..{}", path.display());
+  let read = read_source(&file_cmd(Medium::TempFile), name.as_bytes());
+  let kept = path.exists();
+  let _ = fs::remove_file(&path);
+  assert_eq!(read.as_deref(), Ok(&b"x"[..]));
+  assert!(kept, "deleted a file outside the temp directories");
 }

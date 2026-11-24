@@ -4,11 +4,13 @@ use std::{
   env,
   fs::{self, File},
   io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
+  path::Path,
   str,
 };
 
 use beer_protocols::graphics::{Format, GraphicsCommand, Medium};
 use flate2::read::ZlibDecoder;
+use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 
 use super::{MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, Outcome, Pixels};
 
@@ -204,23 +206,34 @@ pub(super) fn read_source(
 ) -> Result<Vec<u8>, String> {
   let name =
     str::from_utf8(name).map_err(|_| "EINVAL: non-UTF-8 path".to_string())?;
-  let data = match cmd.medium {
-    Medium::SharedMemory => read_shm(name, cmd.read_offset, cmd.read_size)?,
-    _ => read_file(name, cmd.read_offset, cmd.read_size)?,
-  };
-  if cmd.medium == Medium::TempFile && is_safe_temp(name) {
-    let _ = fs::remove_file(name);
+  if cmd.medium == Medium::SharedMemory {
+    return read_shm(name, cmd.read_offset, cmd.read_size);
+  }
+  let path = fs::canonicalize(name).map_err(|e| format!("EBADF: {e}"))?;
+  let data = read_file(&path, cmd.read_offset, cmd.read_size)?;
+  if cmd.medium == Medium::TempFile && is_safe_temp(&path) {
+    let _ = fs::remove_file(&path);
   }
   Ok(data)
 }
 
-pub(super) fn read_file(
-  path: &str,
-  offset: u32,
-  size: u32,
-) -> Result<Vec<u8>, String> {
-  let mut f = File::open(path).map_err(|e| format!("EBADF: {e}"))?;
-  read_region(&mut f, offset, size)
+/// Read a regular file named by the client. Anything else, like a FIFO or a
+/// terminal, could block the event loop forever.
+fn read_file(path: &Path, offset: u32, size: u32) -> Result<Vec<u8>, String> {
+  let special = ["/proc", "/sys", "/dev"]
+    .iter()
+    .any(|dir| path.starts_with(dir) && !path.starts_with("/dev/shm"));
+  if special {
+    return Err("EPERM: not a regular file".into());
+  }
+  let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY;
+  let fd =
+    open(path, flags, Mode::empty()).map_err(|e| format!("EBADF: {e}"))?;
+  let stat = fstat(&fd).map_err(|e| format!("EBADF: {e}"))?;
+  if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+    return Err("EPERM: not a regular file".into());
+  }
+  read_region(&mut File::from(fd), offset, size)
 }
 
 /// Open a POSIX shared-memory object, read it, and unlink it (the protocol
@@ -294,15 +307,19 @@ pub(super) fn read_limited<R: Read>(
 
 /// Whether a temp-file path is safe to delete: it lives in a known temporary
 /// directory and its path contains the protocol's `tty-graphics-protocol`
-/// marker, exactly as kitty requires before unlinking a client file.
-pub(super) fn is_safe_temp(path: &str) -> bool {
-  if !path.contains("tty-graphics-protocol") {
+/// marker, exactly as kitty requires before unlinking a client file. `path`
+/// must already be canonical, or `..` would walk out of the directory.
+fn is_safe_temp(path: &Path) -> bool {
+  if !path.to_string_lossy().contains("tty-graphics-protocol") {
     return false;
   }
-  let tmpdir = env::var("TMPDIR").unwrap_or_default();
-  let roots = ["/tmp/", "/dev/shm/", "/var/tmp/"];
-  roots.iter().any(|r| path.starts_with(r))
-    || (!tmpdir.is_empty() && path.starts_with(&tmpdir))
+  let tmpdir = env::var_os("TMPDIR")
+    .filter(|dir| !dir.is_empty())
+    .and_then(|dir| fs::canonicalize(dir).ok());
+  ["/tmp", "/dev/shm", "/var/tmp"]
+    .iter()
+    .any(|root| path.starts_with(root))
+    || tmpdir.is_some_and(|dir| path.starts_with(dir))
 }
 
 /// Build a success response (`ESC _G <id keys> ; OK ESC \`), unless suppressed
