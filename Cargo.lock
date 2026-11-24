@@ -60,6 +60,7 @@ dependencies = [
  "beer-wayland",
  "beer-window",
  "caress",
+ "criterion",
  "flate2",
  "flub",
  "fontconfig",

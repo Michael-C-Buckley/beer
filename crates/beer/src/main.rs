@@ -1,23 +1,11 @@
 //! beer, a fast, software-rendered, Wayland-native terminal emulator.
 
-mod app;
-mod bindings;
-mod config;
-mod font;
-mod graphics;
-mod grid;
-mod pty;
-mod render;
-mod theme;
-mod vt;
-
 use std::{env, io, path::PathBuf, process::ExitCode};
 
+use beer::{App, Config};
 use beer_cli::Cli;
 use beer_ipc as ipc;
 use pound::Parse;
-
-use crate::config::Config;
 
 fn main() -> ExitCode {
   caress::handle(Cli::SPEC);
@@ -79,7 +67,7 @@ fn run(cli: Cli) -> misstep::Result<ExitCode> {
     hold:    cli.hold,
   };
   let ipc_instance = cli.server.then(beer_wayland::instance_name);
-  let app = app::App::new(config, paths, ipc_instance, initial)?;
+  let app = App::new(config, paths, ipc_instance, initial)?;
   let code = beer_wayland::run(Box::new(app))?;
   Ok(ExitCode::from(code))
 }

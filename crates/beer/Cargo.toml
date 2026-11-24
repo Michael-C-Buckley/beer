@@ -1,11 +1,12 @@
 [package]
-name                   = "beer"
-version.workspace      = true
-edition.workspace      = true
-rust-version.workspace = true
-license.workspace      = true
+autobenches            = false                                                         # benches/support.rs is shared, but not a bench itself
 description            = "A fast, software-rendered, Wayland-native terminal emulator"
+edition.workspace      = true
+license.workspace      = true
+name                   = "beer"
 readme                 = "README.md"
+rust-version.workspace = true
+version.workspace      = true
 
 [dependencies]
 beer-cli.workspace             = true
@@ -35,6 +36,28 @@ tracing-subscriber.workspace   = true
 unicode-segmentation.workspace = true
 unicode-width.workspace        = true
 vte.workspace                  = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+# XXX: Neither has libtest benchmarks, and libtest would reject the criterion
+# flags that `cargo bench -- ...` passes to every target.
+[lib]
+bench = false
+
+[[bin]]
+bench = false
+doc   = false         # the library shares the name, document it alone.
+name  = "beer"
+path  = "src/main.rs"
+
+[[bench]]
+harness = false
+name    = "vt"
+
+[[bench]]
+harness = false
+name    = "render"
 
 [lints]
 workspace = true

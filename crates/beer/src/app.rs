@@ -7,6 +7,7 @@
 
 use std::{
   collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+  fmt,
   fs,
   num::NonZeroU16,
   os::unix::{
@@ -403,6 +404,17 @@ pub struct App {
   /// URL opener, bell, notify and pipe commands, reaped on SIGCHLD.
   helpers:         Vec<Child>,
   last_bell_spawn: Option<Instant>,
+}
+
+impl fmt::Debug for App {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("App")
+      .field("windows", &self.windows.len())
+      .field("renderers", &self.renderers.len())
+      .field("resident", &self.resident)
+      .field("helpers", &self.helpers.len())
+      .finish_non_exhaustive()
+  }
 }
 
 impl Drop for App {

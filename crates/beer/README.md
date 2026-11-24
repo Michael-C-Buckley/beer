@@ -181,6 +181,24 @@ $ cargo deny check
 $ nix build
 ```
 
+### Benchmarks
+
+`benches/vt.rs` measures how fast output gets into the grid, and
+`benches/render.rs` how long a full repaint and font loading take. The render
+benchmarks need a `monospace` font.
+
+```sh
+# Run them all, or pick one and filter.
+$ cargo bench -p beer
+$ cargo bench -p beer --bench vt -- feed/
+
+# Compare a change against a saved run.
+$ cargo bench -p beer -- --save-baseline main
+$ cargo bench -p beer -- --baseline main
+```
+
+Results move with CPU frequency, so only compare runs made back to back.
+
 The application crate has internal modules for the PTY, VT model, grid, font
 pipeline, renderer, configuration, and graphics; platform integration lives in
 `beer-wayland`, while reusable protocol codecs and key/mouse encoders live in
