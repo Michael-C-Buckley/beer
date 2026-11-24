@@ -230,13 +230,17 @@ impl Pty {
   }
 }
 
+const BASH_INTEGRATION: &str = include_str!("../shell/beer.bash");
+const ZSH_INTEGRATION: &str = include_str!("../shell/beer.zsh");
+const FISH_INTEGRATION: &str = include_str!("../shell/beer.fish");
+
 fn configure_shell_integration(shell: &OsStr, command: &mut Command) {
   let name = Path::new(shell)
     .file_name()
     .and_then(OsStr::to_str)
     .unwrap_or("");
   if name == "fish" {
-    command.args(["--init-command", "function __beer_prompt --on-event fish_prompt; printf '\\e]133;A\\e\\\\'; printf '\\e]7;file://%s%s\\e\\\\' (hostname) $PWD; end"]);
+    command.args(["--init-command", FISH_INTEGRATION]);
     return;
   }
   let Some(runtime) = env::var_os("XDG_RUNTIME_DIR") else {
@@ -246,36 +250,54 @@ fn configure_shell_integration(shell: &OsStr, command: &mut Command) {
   if fs::create_dir_all(&dir).is_err() {
     return;
   }
-  if name == "bash" {
-    let path = dir.join("bashrc");
-    let script = "[[ -r $HOME/.bashrc ]] && source $HOME/.bashrc\n__beer_prompt(){ printf '\\e]133;A\\e\\\\'; printf '\\e]7;file://%s%s\\e\\\\' \"$HOSTNAME\" \"$PWD\"; }\nPROMPT_COMMAND=\"__beer_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"\n";
-    if fs::write(&path, script).is_ok() {
-      command.arg("--rcfile").arg(path);
-    }
-  } else if name == "zsh" {
-    install_zsh_integration(&dir, command);
+  match name {
+    "bash" => install_bash_integration(&dir, command),
+    "zsh" => install_zsh_integration(&dir, command),
+    _ => {},
   }
 }
 
+fn install_bash_integration(dir: &Path, command: &mut Command) {
+  let path = dir.join("beer.bash");
+  if !write_if_changed(&path, BASH_INTEGRATION) {
+    return;
+  }
+  if let Some(env) = env::var_os("ENV") {
+    command.env("BEER_BASH_ENV", env);
+  }
+  // A login bash ignores --rcfile, so start a plain one and let beer.bash read
+  // the login files.
+  command
+    .arg0("bash")
+    .arg("--posix")
+    .env("ENV", path)
+    .env("BEER_BASH_LOGIN", "1");
+}
+
 fn install_zsh_integration(dir: &Path, command: &mut Command) {
-  let original = env::var_os("ZDOTDIR")
-    .or_else(|| env::var_os("HOME"))
-    .unwrap_or_default();
-  for file in [".zshenv", ".zprofile", ".zlogin"] {
+  // zsh reads these from ZDOTDIR before .zshrc, so forward them.
+  for file in [".zshenv", ".zprofile"] {
     let source = format!(
-      "[[ -r $BEER_ORIGINAL_ZDOTDIR/{file} ]] && source \
-       $BEER_ORIGINAL_ZDOTDIR/{file}\n"
+      "[[ -r ${{BEER_ZDOTDIR:-$HOME}}/{file} ]] && source \
+       \"${{BEER_ZDOTDIR:-$HOME}}/{file}\"\n"
     );
-    if fs::write(dir.join(file), source).is_err() {
+    if !write_if_changed(&dir.join(file), &source) {
       return;
     }
   }
-  let script = "[[ -r $BEER_ORIGINAL_ZDOTDIR/.zshrc ]] && source $BEER_ORIGINAL_ZDOTDIR/.zshrc\nautoload -Uz add-zsh-hook\n__beer_prompt(){ printf '\\e]133;A\\e\\\\'; printf '\\e]7;file://%s%s\\e\\\\' \"$HOST\" \"$PWD\"; }\nadd-zsh-hook precmd __beer_prompt\n";
-  if fs::write(dir.join(".zshrc"), script).is_ok() {
-    command
-      .env("BEER_ORIGINAL_ZDOTDIR", original)
-      .env("ZDOTDIR", dir);
+  if !write_if_changed(&dir.join(".zshrc"), ZSH_INTEGRATION) {
+    return;
   }
+  if let Some(zdotdir) = env::var_os("ZDOTDIR") {
+    command.env("BEER_ZDOTDIR", zdotdir);
+  }
+  command.env("ZDOTDIR", dir);
+}
+
+/// Every beer shares the directory, so skip writing files that are current.
+fn write_if_changed(path: &Path, contents: &str) -> bool {
+  fs::read(path).is_ok_and(|old| old == contents.as_bytes())
+    || fs::write(path, contents).is_ok()
 }
 
 /// Spawn a helper: the URL opener, or the bell, notify or pipe command. The
@@ -447,6 +469,75 @@ mod tests {
     let mut pty = spawned.expect("spawn PTY child");
     let status = pty.wait().expect("wait for PTY child");
     assert_eq!(status.signal(), Some(libc::SIGINT));
+  }
+
+  /// Run `false` in an interactive `shell` with the integration installed and
+  /// check the marks it prints. Skipped when `shell` isn't installed.
+  #[expect(clippy::disallowed_methods, reason = "the test runs a real shell")]
+  fn check_integration(shell: &str) {
+    use std::{
+      io::{Read as _, Write as _},
+      process,
+    };
+
+    let path = env::var_os("PATH").unwrap_or_default();
+    let Some(program) = env::split_paths(&path)
+      .map(|dir| dir.join(shell))
+      .find(|p| p.is_file())
+    else {
+      return;
+    };
+    let home = env::temp_dir()
+      .join(format!("beer-integration-{shell}-{}", process::id()));
+    fs::create_dir_all(&home).expect("create test home");
+
+    let mut cmd = Command::new(&program);
+    cmd
+      .arg0(login_argv0(program.as_os_str()))
+      .env_clear()
+      .env("HOME", &home)
+      .env("PATH", &path)
+      .env("XDG_RUNTIME_DIR", &home);
+    configure_shell_integration(program.as_os_str(), &mut cmd);
+    // bash prints PS0 to stderr, so read both through one pipe to keep the
+    // marks in order.
+    let (mut reader, writer) = io::pipe().expect("pipe");
+    let mut child = cmd
+      .arg("-i")
+      .stdin(Stdio::piped())
+      .stdout(writer.try_clone().expect("dup pipe"))
+      .stderr(writer)
+      .spawn()
+      .expect("spawn shell");
+    drop(cmd);
+    let mut stdin = child.stdin.take().expect("shell stdin");
+    stdin.write_all(b"false\nexit\n").expect("write to shell");
+    drop(stdin);
+    let mut out = String::new();
+    reader.read_to_string(&mut out).expect("read shell output");
+    child.wait().expect("wait for shell");
+    let _ = fs::remove_dir_all(&home);
+
+    let a = out.find("\x1b]133;A\x1b\\").expect("prompt mark");
+    let c = out.find("\x1b]133;C\x1b\\").expect("output mark");
+    let d = out.find("\x1b]133;D;1\x1b\\").expect("exit status mark");
+    assert!(a < c && c < d, "marks out of order: {out:?}");
+    assert!(out.contains("\x1b]7;file://"), "no cwd report: {out:?}");
+  }
+
+  #[test]
+  fn bash_integration_marks_commands() {
+    check_integration("bash");
+  }
+
+  #[test]
+  fn zsh_integration_marks_commands() {
+    check_integration("zsh");
+  }
+
+  #[test]
+  fn fish_integration_marks_commands() {
+    check_integration("fish");
   }
 
   #[test]

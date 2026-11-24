@@ -9,7 +9,8 @@ beer.toml - configuration file for _beer_(1)
 By default, *beer* reads _beer.toml_ from _$XDG_CONFIG_HOME/beer/_ (or
 _~/.config/beer/_ if *XDG_CONFIG_HOME* is unset or empty), then loads the
 _\*.toml_ files in that directory's _beer.d/_ subdirectory in filename order.
-Later files override earlier settings. Drop-ins load even without _beer.toml_.
+Later files override earlier settings. Drop-ins load even without _beer.toml_
+present.
 
 Paths supplied through *BEER_CONFIG* (colon-separated) or *--config*
 (repeatable) bypass default discovery, including _beer.d/_. Paths from
@@ -358,12 +359,14 @@ The only default is _"Middle" = "paste-primary"_.
 Behaviour driven by *OSC 7* (cwd) and *OSC 133* (prompt) marks.
 
 *enabled* = _bool_
-	Install the built-in Bash, Zsh, or Fish prompt/cwd hook for login shells.
-	Default _true_. Arbitrary commands are never modified.
+	Install the built-in Bash, Zsh, or Fish hook, which reports the working
+	directory and marks prompts, command output and exit codes. Default _true_.
+	Arbitrary commands are never modified.
 
 *pipe-command* = _[argv]_
 	Command the _pipe-command-output_ binding feeds the last command's output
-	to on stdin, e.g. _["less"]_. Empty (the default) disables the action.
+	to on stdin, e.g., _["wl-copy"]_. It runs without a terminal and its output
+	is discarded. Empty (the default) disables the action.
 
 # [url]
 
