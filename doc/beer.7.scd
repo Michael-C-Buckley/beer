@@ -175,6 +175,10 @@ _$XDG_CONFIG_HOME/beer/beer.toml_
 	The configuration file (falls back to _~/.config/beer/beer.toml_). See
 	_beer.toml_(5).
 
+_$XDG_CONFIG_DIRS/beer/beer.toml_
+	System-wide configuration beneath the user's (falls back to
+	_/etc/xdg/beer/beer.toml_).
+
 # SEE ALSO
 
 _beer_(1), _beer.toml_(5), _beer-themes_(7)

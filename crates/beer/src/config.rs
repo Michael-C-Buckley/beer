@@ -529,15 +529,16 @@ pub struct Security {
 
 impl Config {
   /// Load configuration from `paths`, merging later files over earlier ones.
-  /// An empty list discovers the default file and its `beer.d` drop-ins.
+  /// An empty list discovers `beer.toml` and its `beer.d` drop-ins in every
+  /// config directory, the user's last.
   /// Files that cannot be read or deserialized log a warning and are skipped.
   pub fn load(paths: &[PathBuf]) -> Self {
     let defaults;
     let resolved = if paths.is_empty() {
-      let Some(dir) = default_dir() else {
-        return Self::default();
-      };
-      defaults = default_paths(&dir);
+      defaults = default_dirs()
+        .iter()
+        .flat_map(|dir| default_paths(dir))
+        .collect::<Vec<_>>();
       defaults.as_slice()
     } else {
       paths
@@ -605,13 +606,26 @@ fn parse_layer(text: &str, path: &Path) -> Result<Value, TomlError> {
   toml::from_str(text)
 }
 
-/// `$XDG_CONFIG_HOME/beer`, or `~/.config/beer`.
-fn default_dir() -> Option<PathBuf> {
-  if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
-    return Some(PathBuf::from(dir).join("beer"));
-  }
-  let home = env::var_os("HOME")?;
-  Some(PathBuf::from(home).join(".config/beer"))
+/// The `beer` directory under each `$XDG_CONFIG_DIRS` entry (`/etc/xdg` when
+/// unset) and then `$XDG_CONFIG_HOME` (`~/.config`), lowest precedence first.
+fn default_dirs() -> Vec<PathBuf> {
+  let system = env::var_os("XDG_CONFIG_DIRS")
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| "/etc/xdg".into());
+  let mut dirs: Vec<PathBuf> = env::split_paths(&system)
+    .filter(|dir| dir.is_absolute())
+    .collect();
+  dirs.reverse();
+
+  let user = env::var_os("XDG_CONFIG_HOME")
+    .filter(|s| !s.is_empty())
+    .map(PathBuf::from)
+    .or_else(|| {
+      env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+    });
+  dirs.extend(user);
+
+  dirs.into_iter().map(|dir| dir.join("beer")).collect()
 }
 
 fn default_paths(dir: &Path) -> Vec<PathBuf> {

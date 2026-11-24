@@ -12,6 +12,10 @@ _\*.toml_ files in that directory's _beer.d/_ subdirectory in filename order.
 Later files override earlier settings. Drop-ins load even without _beer.toml_
 present.
 
+Before that, *beer* loads the same files from _beer/_ under each directory in
+*XDG_CONFIG_DIRS* (_/etc/xdg_ if unset or empty), the last directory first, so
+a system-wide configuration sits beneath the user's.
+
 Paths supplied through *BEER_CONFIG* (colon-separated) or *--config*
 (repeatable) bypass default discovery, including _beer.d/_. Paths from
 *BEER_CONFIG* are loaded before paths from *--config*. Settings not supplied
