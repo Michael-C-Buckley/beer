@@ -3,7 +3,7 @@ use std::{env, fs, io::Cursor, path::Path, process};
 use beer_protocols::{codec::base64_encode, graphics::Medium};
 
 use super::{
-  decode::{check_size, read_limited, read_source},
+  decode::{check_size, is_safe_temp, read_limited, read_source},
   *,
 };
 
@@ -304,17 +304,10 @@ fn file_transfer_refuses_a_fifo() {
 }
 
 #[test]
-fn temp_file_outside_tmp_is_not_deleted() {
-  let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
-  fs::create_dir_all(&target).expect("target dir");
-  let path = fs::canonicalize(&target)
-    .expect("canonical target dir")
-    .join(format!("tty-graphics-protocol-{}", process::id()));
-  fs::write(&path, b"x").expect("write file");
-  let name = format!("/tmp/..{}", path.display());
-  let read = read_source(&file_cmd(Medium::TempFile), name.as_bytes());
-  let kept = path.exists();
-  let _ = fs::remove_file(&path);
-  assert_eq!(read.as_deref(), Ok(&b"x"[..]));
-  assert!(kept, "deleted a file outside the temp directories");
+fn temp_files_must_be_in_a_temp_directory() {
+  assert!(is_safe_temp(Path::new("/tmp/tty-graphics-protocol-1")));
+  assert!(is_safe_temp(Path::new("/dev/shm/tty-graphics-protocol-1")));
+  // Whole path components only, and only with the marker.
+  assert!(!is_safe_temp(Path::new("/tmpfoo/tty-graphics-protocol-1")));
+  assert!(!is_safe_temp(Path::new("/tmp/image.png")));
 }

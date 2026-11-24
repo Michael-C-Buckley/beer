@@ -309,7 +309,7 @@ pub(super) fn read_limited<R: Read>(
 /// directory and its path contains the protocol's `tty-graphics-protocol`
 /// marker, exactly as kitty requires before unlinking a client file. `path`
 /// must already be canonical, or `..` would walk out of the directory.
-fn is_safe_temp(path: &Path) -> bool {
+pub(super) fn is_safe_temp(path: &Path) -> bool {
   if !path.to_string_lossy().contains("tty-graphics-protocol") {
     return false;
   }
