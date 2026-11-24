@@ -42,7 +42,7 @@ pub(super) fn sgr_report(cell: &Cell) -> String {
   if f.contains(Flags::ITALIC) {
     p.push("3".into());
   }
-  match cell.underline {
+  match cell.underline() {
     Underline::None => {},
     Underline::Single => p.push("4".into()),
     Underline::Double => p.push("21".into()),

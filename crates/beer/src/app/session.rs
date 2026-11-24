@@ -16,6 +16,7 @@ use super::{
   SYNC_TIMEOUT_MS,
   Session,
   Tab,
+  WinState,
   cursor_shape_from,
   logical_at,
   phys_at,
@@ -457,16 +458,21 @@ impl App {
     {
       self.exit_code = code;
     }
-    let win = self.windows.remove(idx);
-    self.drop_unused_font_size(win.font_size);
-    for tab in win.tabs {
+    let WinState {
+      font_size, tabs, ..
+    } = self.windows.remove(idx);
+    self.drop_unused_font_size(font_size);
+    for tab in tabs {
       let code = failure.or(tab.held_exit).unwrap_or(0);
       release_tab(ctx, tab, code);
     }
     self.update_activity_timers(ctx);
     ctx.close_window(id);
     if self.windows.is_empty() {
-      if !self.resident {
+      if self.resident {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        trim_idle_heap();
+      } else {
         ctx.exit(self.exit_code);
       }
     } else if self.focused >= self.windows.len() {
@@ -674,4 +680,15 @@ fn release_tab(ctx: &mut dyn WindowCtx, mut tab: Tab, code: u8) {
   if let Some(client) = tab.client.take() {
     ipc::send_exit(client, code);
   }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[expect(unsafe_code, reason = "glibc's thread-safe allocator trim API")]
+fn trim_idle_heap() {
+  use libc::malloc_trim;
+
+  // Scrollback rows and image buffers are gone, but glibc can keep their
+  // pages resident. Trim only when the server has no windows to service.
+  // SAFETY: The argument is a byte count; live allocations remain valid.
+  unsafe { malloc_trim(0) };
 }

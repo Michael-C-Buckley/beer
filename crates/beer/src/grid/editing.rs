@@ -537,7 +537,7 @@ impl Grid {
         cell.flags.insert(set);
         cell.flags.remove(clear);
         if let Some(u) = underline {
-          cell.underline = u;
+          cell.set_underline(u);
         }
       }
     }

@@ -210,10 +210,10 @@ fn sgr_sets_and_resets_flags() {
   let x = t.grid().cell(0, 0);
   assert!(x.flags.contains(Flags::BOLD));
   assert!(x.flags.contains(Flags::ITALIC));
-  assert_eq!(x.underline, Underline::Single);
+  assert_eq!(x.underline(), Underline::Single);
   let y = t.grid().cell(1, 0);
   assert!(!y.flags.contains(Flags::BOLD));
-  assert_eq!(y.underline, Underline::None);
+  assert_eq!(y.underline(), Underline::None);
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn sgr_styled_underline_and_colour() {
   // 4:3 curly underline, 58;5;n underline colour.
   let t = term(10, 1, b"\x1b[4:3;58;5;42mU");
   let u = t.grid().cell(0, 0);
-  assert_eq!(u.underline, Underline::Curly);
+  assert_eq!(u.underline(), Underline::Curly);
   assert_eq!(u.underline_color, Color::Indexed(42));
 }
 

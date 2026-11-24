@@ -188,7 +188,7 @@ fn overflow_room(
     n.c == ' '
       && n.combining.is_none()
       && n.sized.is_none()
-      && n.image.is_none()
+      && n.image().is_none()
   };
   match next {
     Some(_) if mode == GlyphOverflow::Always => 2,

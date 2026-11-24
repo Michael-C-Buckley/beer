@@ -1,10 +1,13 @@
 //! Image placement and scaled-text block maintenance.
 
+use std::num::NonZeroU32;
+
 use super::{
   Cell,
   Flags,
   Grid,
   ImageRef,
+  ImageStamp,
   Line,
   line_image_origin,
   line_references_image,
@@ -24,6 +27,9 @@ impl Grid {
     rows: usize,
     keep_cursor: bool,
   ) {
+    let Some(image) = NonZeroU32::new(image) else {
+      return;
+    };
     let x0 = self.cursor.x;
     // Scroll the screen to make vertical room for the image. Only scroll
     // when the full screen is the active scroll region; a DECSTBM region
@@ -54,7 +60,7 @@ impl Grid {
           break;
         }
         let cell = &mut self.lines[cy].cells[cx];
-        cell.image = Some(ImageRef {
+        cell.image = Some(ImageStamp {
           image,
           placement,
           dx: u16::try_from(dx).unwrap_or(u16::MAX),
@@ -108,7 +114,7 @@ impl Grid {
       let mut previous = None;
       for cell in &mut line.cells {
         let reference = cell
-          .image
+          .image()
           .or_else(|| virtual_image_ref(cell, &mut previous));
         if reference.is_some_and(|r| pred(&r)) {
           if let Some(reference) = reference {
@@ -138,7 +144,7 @@ impl Grid {
       let mut previous = None;
       for (x, cell) in line.cells.iter().enumerate() {
         if let Some(reference) = cell
-          .image
+          .image()
           .or_else(|| virtual_image_ref(cell, &mut previous))
           && pred(x, y, &reference)
           && !targets.contains(&(reference.image, reference.placement))
@@ -166,7 +172,7 @@ impl Grid {
   /// deletes: returns each `(image, placement)` found there.
   pub fn images_at_cursor(&self) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    if let Some(r) = self.lines[self.cursor.y].cells[self.cursor.x].image {
+    if let Some(r) = self.lines[self.cursor.y].cells[self.cursor.x].image() {
       out.push((r.image, r.placement));
     }
     out

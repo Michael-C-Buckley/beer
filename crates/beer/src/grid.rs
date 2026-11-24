@@ -9,7 +9,10 @@ mod search;
 mod selection;
 mod viewport;
 
-use std::{collections::VecDeque, num::NonZeroU16};
+use std::{
+  collections::VecDeque,
+  num::{NonZeroU16, NonZeroU32},
+};
 
 use beer_protocols::graphics::{PLACEHOLDER, diacritic_value};
 pub use links::UrlHit;
@@ -55,6 +58,10 @@ impl Flags {
   pub const RAPID_BLINK: Self = Self(1 << 11);
   /// An explicitly printed ASCII space, distinct from erased padding.
   const PRINTED_SPACE: Self = Self(1 << 12);
+
+  // The three high bits hold the underline style on a cell.
+  const UNDERLINE_SHIFT: u32 = 13;
+  const UNDERLINE_MASK: u16 = 0b111 << Self::UNDERLINE_SHIFT;
 
   pub const fn empty() -> Self {
     Self(0)
@@ -120,6 +127,16 @@ pub struct ImageRef {
   pub dy:        u16,
 }
 
+// A physical stamp always names a stored image, whose id is nonzero. Virtual
+// placeholders are decoded separately and can contain any u32.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ImageStamp {
+  image:     NonZeroU32,
+  placement: u32,
+  dx:        u16,
+  dy:        u16,
+}
+
 /// An inclusive rectangle of cells for the rectangular-area operations, in
 /// origin-relative 0-based coordinates until [`Grid::clamp_rect`] resolves it.
 #[derive(Clone, Copy, Debug)]
@@ -137,7 +154,6 @@ pub struct Cell {
   pub fg:              Color,
   pub bg:              Color,
   pub flags:           Flags,
-  pub underline:       Underline,
   /// Underline colour; `Default` means "follow the foreground".
   pub underline_color: Color,
   /// Zero-width combining marks attached to `c`, in arrival order. `None` for
@@ -149,7 +165,7 @@ pub struct Cell {
   /// Text-sizing block membership (`OSC 66`), or `None` for ordinary cells.
   pub sized:           Option<Box<Sized>>,
   /// Graphics-protocol image membership, or `None` for ordinary cells.
-  pub image:           Option<ImageRef>,
+  image:               Option<ImageStamp>,
 }
 
 impl Default for Cell {
@@ -159,7 +175,6 @@ impl Default for Cell {
       fg:              Color::Default,
       bg:              Color::Default,
       flags:           Flags::empty(),
-      underline:       Underline::None,
       underline_color: Color::Default,
       combining:       None,
       link:            None,
@@ -170,6 +185,40 @@ impl Default for Cell {
 }
 
 impl Cell {
+  pub const fn underline(&self) -> Underline {
+    match self.flags.0 >> Flags::UNDERLINE_SHIFT {
+      1 => Underline::Single,
+      2 => Underline::Double,
+      3 => Underline::Curly,
+      4 => Underline::Dotted,
+      5 => Underline::Dashed,
+      _ => Underline::None,
+    }
+  }
+
+  pub const fn set_underline(&mut self, underline: Underline) {
+    let bits = match underline {
+      Underline::None => 0,
+      Underline::Single => 1,
+      Underline::Double => 2,
+      Underline::Curly => 3,
+      Underline::Dotted => 4,
+      Underline::Dashed => 5,
+    };
+    self.flags.0 = (self.flags.0 & !Flags::UNDERLINE_MASK)
+      | (bits << Flags::UNDERLINE_SHIFT);
+  }
+
+  pub const fn image(&self) -> Option<ImageRef> {
+    let Some(stamp) = self.image else { return None };
+    Some(ImageRef {
+      image:     stamp.image.get(),
+      placement: stamp.placement,
+      dx:        stamp.dx,
+      dy:        stamp.dy,
+    })
+  }
+
   pub(crate) fn is_wide_lead(&self) -> bool {
     self.sized.is_none()
       && !self.flags.contains(Flags::WIDE_CONT)
@@ -387,7 +436,7 @@ fn line_references_image(line: &Line, image: u32) -> bool {
   let mut previous = None;
   line.cells.iter().any(|cell| {
     cell
-      .image
+      .image()
       .or_else(|| virtual_image_ref(cell, &mut previous))
       .is_some_and(|reference| reference.image == image)
   })
@@ -397,7 +446,7 @@ fn line_image_origin(line: &Line, key: (u32, u32)) -> Option<usize> {
   let mut previous = None;
   line.cells.iter().enumerate().find_map(|(x, cell)| {
     let reference = cell
-      .image
+      .image()
       .or_else(|| virtual_image_ref(cell, &mut previous))?;
     (reference.image == key.0
       && reference.placement == key.1
