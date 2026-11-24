@@ -415,8 +415,7 @@ pub struct Main {
   pub subpixel:           Subpixel,
   /// `TERM` value exported to the child shell.
   pub term:               String,
-  /// Wayland `app_id` for the toplevel, used by the compositor for grouping,
-  /// icons, and rules.
+  /// Application identifier used for window grouping, icons, and rules.
   pub app_id:             String,
   /// Initial window title, before any OSC 0/2 title escape overrides it.
   pub title:              String,

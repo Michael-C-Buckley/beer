@@ -1,6 +1,4 @@
-//! Backend entry point: connect to the compositor, bind globals, build the
-//! [`WaylandState`], let the app start (arm timers, bind the IPC socket, open
-//! the first window), then run the calloop loop until the app exits.
+//! Drive the Wayland queue and application callbacks with calloop.
 
 use std::collections::HashMap;
 
@@ -11,50 +9,89 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use misstep::ResultExt as _;
-use smithay_client_toolkit::{
-  activation::ActivationState,
-  compositor::CompositorState,
-  data_device_manager::DataDeviceManagerState,
-  output::OutputState,
-  primary_selection::PrimarySelectionManagerState,
-  registry::RegistryState,
-  seat::{SeatState, pointer::cursor_shape::CursorShapeManager},
-  shell::xdg::XdgShell,
-  shm::Shm,
-};
 use wayland_client::{
   Connection,
   Dispatch,
   Proxy,
   QueueHandle,
-  globals::{GlobalList, registry_queue_init},
-};
-use wayland_protocols::wp::{
-  content_type::v1::client::wp_content_type_manager_v1::WpContentTypeManagerV1,
-  fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-  idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
-  text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-  viewporter::client::wp_viewporter::WpViewporter,
+  globals::{GlobalList, GlobalListContents, registry_queue_init},
+  protocol::{
+    wl_output::WlOutput,
+    wl_registry::{self, WlRegistry},
+    wl_seat::WlSeat,
+    wl_shm::WlShm,
+  },
 };
 
-use crate::state::{Platform, WaylandState};
+use crate::{
+  input::InputProtocols,
+  selection::SelectionProtocols,
+  state::{Platform, WaylandState},
+  window::Shell,
+};
 
-/// Bind a singleton global at version 1 with `()` user-data, or `None` if the
-/// compositor does not advertise it.
-fn bind_global<I>(
+/// Bind an optional version-1 protocol without failing backend startup.
+pub fn bind_global<I>(
   globals: &GlobalList,
-  qh: &QueueHandle<WaylandState>,
+  queue: &QueueHandle<WaylandState>,
 ) -> Option<I>
 where
   I: Proxy + 'static,
   WaylandState: Dispatch<I, ()>,
 {
-  match globals.bind(qh, 1..=1, ()) {
+  match globals.bind(queue, 1..=1, ()) {
     Ok(global) => Some(global),
     Err(err) => {
       tracing::debug!("bind {}: {err}", I::interface().name);
       None
     },
+  }
+}
+
+const MAX_SEAT_VERSION: u32 = 10;
+
+impl WaylandState {
+  fn add_global(
+    &mut self,
+    registry: &WlRegistry,
+    queue: &QueueHandle<Self>,
+    name: u32,
+    interface: &str,
+    version: u32,
+  ) {
+    if interface == WlSeat::interface().name {
+      let seat =
+        registry.bind(name, version.min(MAX_SEAT_VERSION), queue, name);
+      self.plat.add_seat(name, seat);
+    } else if interface == WlOutput::interface().name {
+      self.add_output(registry, name, version, queue);
+    }
+  }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for WaylandState {
+  fn event(
+    state: &mut Self,
+    registry: &WlRegistry,
+    event: wl_registry::Event,
+    _: &GlobalListContents,
+    _: &Connection,
+    queue: &QueueHandle<Self>,
+  ) {
+    match event {
+      wl_registry::Event::Global {
+        name,
+        interface,
+        version,
+      } => {
+        state.add_global(registry, queue, name, &interface, version);
+      },
+      wl_registry::Event::GlobalRemove { name } => {
+        state.remove_seat(name);
+        state.remove_output(name);
+      },
+      _ => {},
+    }
   }
 }
 
@@ -66,128 +103,124 @@ where
 /// Fails if the compositor connection, registry, required globals, or the event
 /// loop cannot be initialised.
 pub fn run(app: Box<dyn App>) -> misstep::Result<u8> {
-  let conn =
+  let connection =
     Connection::connect_to_env().context("connect to Wayland compositor")?;
   let (globals, event_queue) =
-    registry_queue_init(&conn).context("initialize Wayland registry")?;
-  let qh = event_queue.handle();
+    registry_queue_init(&connection).context("initialize Wayland registry")?;
+  let queue = event_queue.handle();
 
   let mut event_loop: EventLoop<WaylandState> =
     EventLoop::try_new().context("create calloop event loop")?;
-  WaylandSource::new(conn, event_queue)
+  WaylandSource::new(connection, event_queue)
     .insert(event_loop.handle())
     .map_err(|e| misstep::report!("insert Wayland source: {e}"))?;
 
-  let compositor =
-    CompositorState::bind(&globals, &qh).context("compositor not available")?;
-  let xdg_shell =
-    XdgShell::bind(&globals, &qh).context("xdg_wm_base not available")?;
-  let shm = Shm::bind(&globals, &qh).context("wl_shm not available")?;
-  let data_device_manager = DataDeviceManagerState::bind(&globals, &qh)
-    .context("wl_data_device_manager not available")?;
-  let primary_manager = PrimarySelectionManagerState::bind(&globals, &qh).ok();
-  let cursor_shape_manager = CursorShapeManager::bind(&globals, &qh).ok();
-  let viewporter = bind_global::<WpViewporter>(&globals, &qh);
-  let fractional_manager =
-    bind_global::<WpFractionalScaleManagerV1>(&globals, &qh);
-  let content_type_manager =
-    bind_global::<WpContentTypeManagerV1>(&globals, &qh);
-  let text_input_manager = bind_global::<ZwpTextInputManagerV3>(&globals, &qh);
-  let activation = ActivationState::bind(&globals, &qh).ok();
-  let idle_inhibit_manager =
-    bind_global::<ZwpIdleInhibitManagerV1>(&globals, &qh);
+  let shm: WlShm = globals
+    .bind(&queue, 1..=1, ())
+    .context("wl_shm not available")?;
 
-  let plat = Platform {
-    registry_state: RegistryState::new(&globals),
-    output_state: OutputState::new(&globals, &qh),
-    seat_state: SeatState::new(&globals, &qh),
-    shm,
-    loop_handle: event_loop.handle(),
-    qh: qh.clone(),
-    compositor,
-    xdg_shell,
-    viewporter,
-    fractional_manager,
-    content_type_manager,
-    data_device_manager,
-    primary_manager,
-    cursor_shape_manager,
-    text_input_manager,
-    activation,
-    idle_inhibit_manager,
-    seats: Vec::new(),
-    active_seat: 0,
-    copy_source: None,
-    primary_source: None,
-    clipboard: String::new(),
-    primary_clip: String::new(),
-    serial: 0,
-    windows: Vec::new(),
-    focused_window: 0,
-    touch_focus: HashMap::new(),
-    next_window_id: 1,
-    sources: HashMap::new(),
-    exit: false,
-    exit_code: 0,
+  let mut state = WaylandState {
+    app,
+    plat: Platform {
+      loop_handle: event_loop.handle(),
+      qh: queue.clone(),
+      shm,
+      shell: Shell::bind(&globals, &queue)?,
+      selections: SelectionProtocols::bind(&globals, &queue)?,
+      input: InputProtocols::bind(&globals, &queue),
+      seats: Vec::new(),
+      active_seat: None,
+      outputs: Vec::new(),
+      windows: Vec::new(),
+      next_window_id: 1,
+      sources: HashMap::new(),
+      exit: false,
+      exit_code: 0,
+    },
   };
-  let mut state = WaylandState { app, plat };
 
-  // The app arms its timers, begins serving the IPC socket (server mode), and
-  // opens the initial window (standalone).
-  {
-    let WaylandState { app, plat } = &mut state;
-    app.start(plat);
+  // Registry dispatch only sees changes after the initial round trip.
+  globals.contents().with_list(|list| {
+    for global in list {
+      state.add_global(
+        globals.registry(),
+        &queue,
+        global.name,
+        &global.interface,
+        global.version,
+      );
+    }
+  });
+
+  state.app.start(&mut state.plat);
+  watch_process_signals(&event_loop);
+
+  let mut redraws = Vec::new();
+  while !state.plat.exit {
+    event_loop
+      .dispatch(None, &mut state)
+      .context("dispatch event loop")?;
+    draw_ready_windows(&mut state, &mut redraws);
   }
 
-  // SIGUSR1 reloads the config in place; the termination signals unwind the
-  // loop cleanly so the app's Drop runs (e.g. unlinking the daemon socket).
-  let signals = Signals::new(&[
+  Ok(state.plat.exit_code)
+}
+
+fn watch_process_signals(event_loop: &EventLoop<'_, WaylandState>) {
+  let signals = match Signals::new(&[
     Signal::SIGUSR1,
     Signal::SIGCHLD,
     Signal::SIGTERM,
     Signal::SIGINT,
     Signal::SIGHUP,
-  ]);
-  match signals {
-    Ok(signals) => {
-      let reg = event_loop.handle().insert_source(
-        signals,
-        |event, (), state: &mut WaylandState| {
-          let WaylandState { app, plat } = state;
-          match event.signal() {
-            Signal::SIGUSR1 => app.on_reload(plat),
-            Signal::SIGCHLD => app.on_sigchld(plat),
-            _ => plat.exit = true,
-          }
-        },
-      );
-      if let Err(err) = reg {
-        tracing::warn!("register signal source: {err}");
-      }
+  ]) {
+    Ok(signals) => signals,
+    Err(err) => {
+      tracing::warn!("install signal handlers: {err}");
+      return;
     },
-    Err(err) => tracing::warn!("install signal handlers: {err}"),
-  }
+  };
 
-  // Each iteration blocks until an event arrives, then repaints any window the
-  // app has marked and that is not waiting on a frame callback.
-  while !state.plat.exit {
+  let result =
     event_loop
-      .dispatch(None, &mut state)
-      .context("dispatch event loop")?;
-    let ids: Vec<WindowId> = state
-      .plat
+      .handle()
+      .insert_source(signals, |event, (), state| {
+        let WaylandState { app, plat } = state;
+        match event.signal() {
+          Signal::SIGUSR1 => app.on_reload(plat),
+          Signal::SIGCHLD => app.on_sigchld(plat),
+          // Unwind normally so the app can remove its daemon socket.
+          _ => plat.exit = true,
+        }
+      });
+  if let Err(err) = result {
+    tracing::warn!("register signal source: {err}");
+  }
+}
+
+fn draw_ready_windows(state: &mut WaylandState, redraws: &mut Vec<WindowId>) {
+  let WaylandState { app, plat } = state;
+
+  // Draw after dispatch has applied the current batch of Wayland and PTY
+  // events. Keep IDs rather than references: rendering can close windows.
+  redraws.extend(
+    plat
       .windows
       .iter()
-      .filter(|w| w.wants_draw && !w.frame_pending)
-      .map(|w| w.id)
-      .collect();
-    for id in ids {
-      let WaylandState { app, plat } = &mut state;
-      if let Some(i) = plat.window_index(id) {
-        plat.windows[i].wants_draw = false;
-      }
-      app.render(plat, id);
+      .filter(|window| window.ready_to_draw())
+      .map(|window| window.id),
+  );
+
+  for id in redraws.drain(..) {
+    let Some(index) = plat.window_index(id) else {
+      continue;
+    };
+    let window = &mut plat.windows[index];
+    if !window.ready_to_draw() {
+      continue;
     }
+
+    window.wants_draw = false;
+    app.render(plat, id);
   }
-  Ok(state.plat.exit_code)
 }

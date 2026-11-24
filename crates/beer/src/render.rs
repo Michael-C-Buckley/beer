@@ -1,9 +1,8 @@
-//! Software renderer: compose the grid into an ARGB8888 buffer.
+//! Software renderer: compose the grid into a BGRA buffer.
 
-//! The target is a `wl_shm` buffer in `Argb8888`, which on little-endian is
-//! `[B, G, R, A]` per pixel. Rendering is two passes per frame: backgrounds
-//! then glyphs, so a wide glyph that overflows its cell is not clipped by the
-//! neighbouring cell background fill.
+//! Render backgrounds for the whole row before drawing glyphs, so a wide
+//! glyph can overflow its cell without being overwritten by the neighbouring
+//! cell's background.
 
 use std::{
   collections::{HashMap, HashSet},
@@ -259,7 +258,7 @@ impl Renderer {
   }
 
   /// Fill the whole buffer (including the padding margins) with the background
-  /// colour. Called once per fresh shm buffer; per-row repaints then leave the
+  /// colour. Called once per fresh buffer; per-row repaints then leave the
   /// margins untouched.
   pub fn clear(&self, pixels: &mut [u8], dims: (usize, usize), theme: &Theme) {
     let (width, height) = dims;

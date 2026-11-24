@@ -258,7 +258,10 @@ impl App {
       self.windows[widx].needs_draw = true;
       return;
     }
-    if self.windows.len() == 1 && self.windows[widx].tabs.len() == 1 {
+    if self.exit_code == 0
+      && self.windows.len() == 1
+      && self.windows[widx].tabs.len() == 1
+    {
       self.exit_code = code;
     }
     self.drop_tab(ctx, widx, tidx, code);
@@ -415,6 +418,19 @@ impl App {
   /// Tear a window down: release every tab's sources and remove it; exit when
   /// the last window closes unless this is a resident server.
   pub(super) fn close(&mut self, ctx: &mut dyn WindowCtx, id: WindowId) {
+    self.close_with_status(ctx, id, None);
+  }
+
+  pub(super) fn close_failed(&mut self, ctx: &mut dyn WindowCtx, id: WindowId) {
+    self.close_with_status(ctx, id, Some(1));
+  }
+
+  fn close_with_status(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    id: WindowId,
+    failure: Option<u8>,
+  ) {
     let Some(idx) = self.win_index(id) else {
       return;
     };
@@ -429,8 +445,13 @@ impl App {
       ctx.unwatch(tok);
       ctx.cancel_timer(tok);
     }
-    // Only the launch tab can be held, and it need not be the one on screen.
-    if self.windows.len() == 1
+    if let Some(code) = failure {
+      if !self.resident {
+        // Preserve the failure even if other windows are still open.
+        self.exit_code = code;
+      }
+    } else if self.exit_code == 0
+      && self.windows.len() == 1
       && let Some(code) =
         self.windows[idx].tabs.iter().find_map(|t| t.held_exit)
     {
@@ -439,7 +460,7 @@ impl App {
     let win = self.windows.remove(idx);
     self.drop_unused_font_size(win.font_size);
     for tab in win.tabs {
-      let code = tab.held_exit.unwrap_or(0);
+      let code = failure.or(tab.held_exit).unwrap_or(0);
       release_tab(ctx, tab, code);
     }
     self.update_activity_timers(ctx);

@@ -161,7 +161,7 @@ impl Pty {
             .env_remove("LINES")
             .env_remove("TERMCAP");
 
-    // calloop blocks its watched signals in the parent. Clear the inherited
+    // The backend can block watched signals in the parent. Clear the inherited
     // mask before exec so terminal-generated SIGINT and SIGQUIT reach the job.
     // SAFETY: `mask` is initialized by `sigemptyset`; these calls run only in
     // the child before exec. `ctty` is a valid fd captured by move.
@@ -386,7 +386,7 @@ mod tests {
   fn child_clears_inherited_signal_mask() {
     use std::os::unix::process::ExitStatusExt as _;
 
-    // Block SIGINT in this thread to model calloop::signals::Signals.
+    // Block SIGINT in this thread to model a backend watching that signal.
     // SAFETY: `previous` is initialized by the first `sigprocmask` call.
     let (mut blocked, mut previous): (libc::sigset_t, libc::sigset_t) =
       unsafe { (zeroed(), zeroed()) };

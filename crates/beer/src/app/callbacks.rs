@@ -201,26 +201,11 @@ impl WindowApp for App {
     match event {
       ImeEvent::Enable => self.ime_set_cursor(ctx, idx),
       ImeEvent::Disable => {
-        let tab = self.windows[idx].tab_mut();
-        tab.preedit.clear();
-        tab.ime_preedit_pending.clear();
-        tab.ime_commit_pending.clear();
-        tab.ime_delete_pending = (0, 0);
-        self.windows[idx].needs_draw = true;
+        let window = &mut self.windows[idx];
+        window.tab_mut().preedit.clear();
+        window.needs_draw = true;
       },
-      ImeEvent::Preedit(text) => {
-        self.windows[idx].tab_mut().ime_preedit_pending = text;
-      },
-      ImeEvent::Commit(text) => {
-        self.windows[idx]
-          .tab_mut()
-          .ime_commit_pending
-          .push_str(&text);
-      },
-      ImeEvent::DeleteSurrounding { before, after } => {
-        self.windows[idx].tab_mut().ime_delete_pending = (before, after);
-      },
-      ImeEvent::Done => self.ime_done(ctx, idx),
+      ImeEvent::Edit(edit) => self.ime_edit(ctx, idx, edit),
     }
     self.flush_redraw(ctx);
   }
@@ -262,15 +247,6 @@ impl WindowApp for App {
       self.paste_bytes(ctx, idx, data);
     }
     self.flush_redraw(ctx);
-  }
-
-  fn clipboard_text(&self, primary: bool) -> Option<String> {
-    let text = if primary {
-      &self.primary_clip
-    } else {
-      &self.clipboard
-    };
-    Some(text.clone())
   }
 
   fn on_readable(&mut self, ctx: &mut dyn WindowCtx, token: u64) {

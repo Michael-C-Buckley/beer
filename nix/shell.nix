@@ -11,9 +11,6 @@
   cargo-nextest,
   ncurses,
   scdoc,
-  wayland,
-  wayland-protocols,
-  wayland-scanner,
   libxkbcommon,
   freetype,
   fontconfig,
@@ -41,9 +38,6 @@ mkShell {
   ];
 
   buildInputs = [
-    wayland
-    wayland-protocols
-    wayland-scanner
     libxkbcommon
     freetype
     fontconfig

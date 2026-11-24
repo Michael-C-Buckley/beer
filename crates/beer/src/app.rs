@@ -8,7 +8,6 @@
 use std::{
   collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
   fs,
-  mem,
   num::NonZeroU16,
   os::unix::{
     net::{UnixListener, UnixStream},
@@ -20,7 +19,7 @@ use std::{
 };
 
 use beer_protocols::codec;
-use beer_window::{Modifiers, PointerButton, WindowCtx, WindowId};
+use beer_window::{ImeEdit, Modifiers, PointerButton, WindowCtx, WindowId};
 
 use crate::{
   bindings::Bindings,
@@ -143,38 +142,34 @@ struct RowSnap {
   reason = "independent per-session mode flags"
 )]
 struct Tab {
-  session:             Option<Session>,
-  pending_cwd:         Option<PathBuf>,
-  pending_env:         Vec<(String, String)>,
-  pending_command:     Vec<String>,
-  hold:                bool,
-  held_exit:           Option<u8>,
-  client:              Option<UnixStream>,
-  title:               Option<String>,
+  session:         Option<Session>,
+  pending_cwd:     Option<PathBuf>,
+  pending_env:     Vec<(String, String)>,
+  pending_command: Vec<String>,
+  hold:            bool,
+  held_exit:       Option<u8>,
+  client:          Option<UnixStream>,
+  title:           Option<String>,
   /// Source tokens (into the backend loop) owned by this tab.
-  pty_token:           u64,
-  flash_token:         Option<u64>,
-  sync_token:          Option<u64>,
-  pending_resize:      Option<GridSize>,
-  flashing:            bool,
+  pty_token:       u64,
+  flash_token:     Option<u64>,
+  sync_token:      Option<u64>,
+  pending_resize:  Option<GridSize>,
+  flashing:        bool,
   /// Awaiting y/n confirmation to close a tab or window with a running job.
-  confirm_close:       Option<ConfirmClose>,
-  searching:           bool,
-  url_mode:            bool,
-  url_copy:            bool,
-  url_hits:            Vec<UrlHit>,
-  url_labels:          Vec<String>,
-  url_input:           String,
-  unicode_input:       Option<String>,
-  preedit:             String,
-  ime_preedit_pending: String,
-  ime_commit_pending:  String,
-  /// Bytes the IME asked to delete before/after the cursor, applied on Done.
-  ime_delete_pending:  (u32, u32),
+  confirm_close:   Option<ConfirmClose>,
+  searching:       bool,
+  url_mode:        bool,
+  url_copy:        bool,
+  url_hits:        Vec<UrlHit>,
+  url_labels:      Vec<String>,
+  url_input:       String,
+  unicode_input:   Option<String>,
+  preedit:         String,
   /// Output arrived while this tab was in the background.
-  unseen_output:       bool,
-  resized_at:          Option<Instant>,
-  activity:            Activity,
+  unseen_output:   bool,
+  resized_at:      Option<Instant>,
+  activity:        Activity,
 }
 
 impl Tab {
@@ -209,9 +204,6 @@ impl Tab {
       url_input: String::new(),
       unicode_input: None,
       preedit: String::new(),
-      ime_preedit_pending: String::new(),
-      ime_commit_pending: String::new(),
-      ime_delete_pending: (0, 0),
       unseen_output: false,
       resized_at: None,
       activity: Activity::Idle,
@@ -673,17 +665,15 @@ impl App {
     ctx.set_ime_cursor(w.id, x, y, cw, ch);
   }
 
-  fn ime_done(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
-    let (commit, delete) = {
-      let tab = self.windows[idx].tab_mut();
-      let commit = mem::take(&mut tab.ime_commit_pending);
-      let delete = mem::take(&mut tab.ime_delete_pending);
-      tab.preedit = mem::take(&mut tab.ime_preedit_pending);
-      (commit, delete)
-    };
+  fn ime_edit(&mut self, ctx: &mut dyn WindowCtx, idx: usize, edit: ImeEdit) {
+    self.windows[idx].tab_mut().preedit = edit.preedit.unwrap_or_default();
     // The protocol applies the surrounding-text deletion before the commit.
-    self.ime_delete_surrounding(ctx, idx, delete);
-    if !commit.is_empty() {
+    if let Some(delete) = edit.delete {
+      self.ime_delete_surrounding(ctx, idx, delete);
+    }
+    if let Some(commit) = edit.commit
+      && !commit.is_empty()
+    {
       self.send_to_shell(ctx, idx, commit.as_bytes());
     }
     self.windows[idx].needs_draw = true;

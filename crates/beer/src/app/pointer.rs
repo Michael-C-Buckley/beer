@@ -88,7 +88,7 @@ impl App {
     let cell_h =
       f64::from(win.metrics.height) * 120.0 / f64::from(win.scale120);
     match event {
-      PointerEvent::Enter { x, y, .. } => {
+      PointerEvent::Enter { x, y } => {
         self.windows[idx].pointer_pos = (x, y);
         self.windows[idx].pointer_hidden = false;
         self.update_hover(ctx, idx);
@@ -118,7 +118,7 @@ impl App {
         }
         self.pointer_drag(ctx, idx);
       },
-      PointerEvent::Press { x, y, button, .. } => {
+      PointerEvent::Press { x, y, button } => {
         self.windows[idx].pointer_pos = (x, y);
         if self.on_tab_bar(idx, x, y) {
           self.windows[idx].bar_pressed = Some(button);

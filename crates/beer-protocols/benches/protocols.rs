@@ -12,12 +12,12 @@ use beer_protocols::{
   MouseEncoding,
   codec::{base64_decode, base64_encode},
   graphics,
+  key::Modifiers,
   mouse::encode_mouse,
   sgr::ext_color,
   text_size,
 };
 use criterion::{Criterion, criterion_group, criterion_main};
-use smithay_client_toolkit::seat::keyboard::Modifiers;
 
 fn bench_base64(c: &mut Criterion) {
   // A 64 KiB payload, the scale of a graphics transmission chunk.

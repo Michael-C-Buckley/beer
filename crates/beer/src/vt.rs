@@ -46,7 +46,7 @@ use crate::{
 };
 
 /// A clipboard request from the application (OSC 52), for the front-end to act
-/// on since it owns the Wayland selections.
+/// on since it owns the selections.
 #[derive(Clone, Debug)]
 pub enum ClipboardOp {
   /// Set the clipboard (or primary) to `text`.

@@ -1,18 +1,19 @@
 //! Wayland backend for the beer terminal.
 //!
-//! Implements the [`beer_window`] contract: owns the sctk connection, the
-//! calloop event loop, the surfaces and shm buffers, and drives a
+//! Implements the [`beer_window`] contract: owns the compositor connection,
+//! calloop event loop, surfaces and shared-memory buffers, and drives a
 //! [`beer_window::App`] by translating Wayland input and lifecycle events into
 //! `App` calls. The app performs platform actions back through the
 //! `WindowCtx` this backend supplies.
 
 mod ctx;
-mod handlers;
-mod handlers_dispatch;
 mod ime;
+mod input;
 mod present;
 mod run;
+mod selection;
 mod state;
+mod window;
 
 pub use run::run;
 
