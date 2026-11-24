@@ -11,6 +11,7 @@ mod viewport;
 
 use std::{
   collections::VecDeque,
+  iter,
   num::{NonZeroU16, NonZeroU32},
 };
 
@@ -228,18 +229,69 @@ impl Cell {
   fn is_default_padding(&self) -> bool {
     // Printed spaces matter inside a soft wrap, but must not extend a
     // hard-broken row when trimming otherwise default padding.
-    *self
-      == Self {
-        flags: Flags(self.flags.0 & Flags::PRINTED_SPACE.0),
-        ..Self::default()
-      }
+    self.c == ' '
+      && self.fg == Color::Default
+      && self.bg == Color::Default
+      && self.flags.0 & !Flags::PRINTED_SPACE.0 == 0
+      && self.underline_color == Color::Default
+      && self.combining.is_none()
+      && self.link.is_none()
+      && self.sized.is_none()
+      && self.image.is_none()
+  }
+
+  /// Copy a cell that has no combining marks or text-sizing block. Filling a
+  /// row with these is several times faster than with `clone`.
+  fn plain_copy(&self) -> Self {
+    debug_assert!(self.combining.is_none() && self.sized.is_none());
+    Self {
+      c:               self.c,
+      fg:              self.fg,
+      bg:              self.bg,
+      flags:           self.flags,
+      underline_color: self.underline_color,
+      combining:       None,
+      link:            self.link,
+      sized:           None,
+      image:           self.image,
+    }
+  }
+
+  /// Overwrite this cell with `blank`, which has no combining marks or
+  /// text-sizing block.
+  pub(crate) fn reset(&mut self, blank: &Self) {
+    debug_assert!(blank.combining.is_none() && blank.sized.is_none());
+    self.assign(blank, blank.c, blank.flags);
+  }
+
+  /// Overwrite this cell with `c` in `pen`'s style. Done in place, since
+  /// building a new cell to assign costs more than the write.
+  pub(crate) fn assign(&mut self, pen: &Self, c: char, flags: Flags) {
+    self.c = c;
+    self.fg = pen.fg;
+    self.bg = pen.bg;
+    self.flags = flags;
+    self.underline_color = pen.underline_color;
+    self.link = pen.link;
+    self.image = pen.image;
+    self.combining = None;
+    self.sized = None;
   }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 struct Cursor {
   x: usize,
   y: usize,
+}
+
+/// Where the last base character went, and where that left the cursor.
+#[derive(Clone, Copy, Debug)]
+struct LastBase {
+  x:            usize,
+  y:            usize,
+  cursor:       Cursor,
+  wrap_pending: bool,
 }
 
 /// One screen/scrollback row: its cells plus whether it soft-wrapped into the
@@ -255,8 +307,15 @@ struct Line {
 
 impl Line {
   fn blank(cols: usize) -> Self {
+    Self::filled(cols, &Cell::default())
+  }
+
+  /// A row of `cols` copies of `blank`, which has no boxed fields.
+  fn filled(cols: usize, blank: &Cell) -> Self {
     Self {
-      cells:   vec![Cell::default(); cols],
+      cells:   iter::repeat_with(|| blank.plain_copy())
+        .take(cols)
+        .collect(),
       wrapped: false,
       prompt:  None,
     }
@@ -362,9 +421,11 @@ pub struct Grid {
   word_delimiters: String,
   /// History retention cap for the main screen.
   scrollback_cap:  usize,
-  /// Position of the last printed base cell, so a following zero-width
-  /// combining mark can attach to it.
-  last_base:       Option<(usize, usize)>,
+  /// The last printed base cell, so a following zero-width combining mark can
+  /// attach to it.
+  last_base:       Option<LastBase>,
+  /// Scratch space for `joins_last_grapheme`, which runs on every print.
+  cluster:         String,
   /// Last printed base character, repeated by REP (`CSI b`).
   last_char:       Option<char>,
   /// OSC 8 hyperlink URIs; a cell's `link` is a 1-based index into this.
@@ -533,6 +594,7 @@ impl Grid {
       word_delimiters: WORD_DELIMITERS.to_string(),
       scrollback_cap: SCROLLBACK_CAP,
       last_base: None,
+      cluster: String::new(),
       last_char: None,
       links: Vec::new(),
       kitty_current: 0,
@@ -780,24 +842,18 @@ impl Grid {
     if width == 2 && x + 1 < self.cols {
       self.clear_sized_at(x + 1, y);
     }
-    let mut cell = self.pen.clone();
-    cell.c = c;
-    cell.combining = None;
-    cell.sized = None;
-    cell.flags.remove(Flags::WIDE_CONT);
+    let mut flags = self.pen.flags;
+    flags.remove(Flags::WIDE_CONT);
     if c == ' ' {
-      cell.flags.insert(Flags::PRINTED_SPACE);
+      flags.insert(Flags::PRINTED_SPACE);
     }
-    self.lines[y].cells[x] = cell;
-    self.last_base = Some((x, y));
+    let row = &mut self.lines[y].cells;
+    row[x].assign(&self.pen, c, flags);
     self.last_char = Some(c);
     if width == 2 && x + 1 < self.cols {
-      let mut cont = self.pen.clone();
-      cont.c = ' ';
-      cont.combining = None;
-      cont.sized = None;
-      cont.flags.insert(Flags::WIDE_CONT);
-      self.lines[y].cells[x + 1] = cont;
+      let mut flags = self.pen.flags;
+      flags.insert(Flags::WIDE_CONT);
+      row[x + 1].assign(&self.pen, ' ', flags);
     }
 
     let advance = width;
@@ -807,6 +863,19 @@ impl Grid {
     } else {
       self.cursor.x += advance;
     }
+    self.last_base = Some(LastBase {
+      x,
+      y,
+      cursor: self.cursor,
+      wrap_pending: self.wrap_pending,
+    });
+  }
+
+  /// The last printed base cell, unless the cursor has moved since.
+  fn grapheme_base(&self) -> Option<(usize, usize)> {
+    let last = self.last_base?;
+    (last.cursor == self.cursor && last.wrap_pending == self.wrap_pending)
+      .then_some((last.x, last.y))
   }
 
   /// REP: reprint the last base character `n` times at the cursor.
@@ -822,7 +891,7 @@ impl Grid {
   /// cell. Capped so a malicious stream of marks cannot grow a cell unbounded.
   fn add_combining(&mut self, mark: char) {
     const MAX_MARKS: usize = 16;
-    let Some((x, y)) = self.last_base else {
+    let Some((x, y)) = self.grapheme_base() else {
       return;
     };
     let Some(cell) = self.lines.get_mut(y).and_then(|l| l.cells.get_mut(x))
@@ -837,21 +906,27 @@ impl Grid {
     cell.combining = Some(s.into_boxed_str());
   }
 
-  fn joins_last_grapheme(&self, next: char) -> bool {
-    let Some((x, y)) = self.last_base else {
+  /// Whether `next` extends the grapheme cluster of the last printed cell.
+  fn joins_last_grapheme(&mut self, next: char) -> bool {
+    let Some((x, y)) = self.grapheme_base() else {
       return false;
     };
     let Some(cell) = self.lines.get(y).and_then(|line| line.cells.get(x))
     else {
       return false;
     };
-    let mut candidate = String::new();
-    candidate.push(cell.c);
-    if let Some(rest) = &cell.combining {
-      candidate.push_str(rest);
+    let marks = cell.combining.as_deref().unwrap_or("");
+    // ASCII only joins after a Prepend character, and none of those are ASCII.
+    if next.is_ascii() && marks.chars().next_back().unwrap_or(cell.c).is_ascii()
+    {
+      return false;
     }
-    candidate.push(next);
-    candidate.graphemes(true).count() == 1
+    let cluster = &mut self.cluster;
+    cluster.clear();
+    cluster.push(cell.c);
+    cluster.push_str(marks);
+    cluster.push(next);
+    cluster.graphemes(true).nth(1).is_none()
   }
 
   /// Lay out a text-sizing run (`OSC 66`) as scaled multicell blocks at the

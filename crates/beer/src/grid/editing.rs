@@ -253,9 +253,13 @@ impl Grid {
     // Lines leaving the top of the *whole* main screen become scrollback; a
     // DECSTBM region scroll (top > 0), a margin-confined scroll, or the alt
     // screen does not.
-    if self.top == 0 && full_width && self.alt_saved.is_none() {
+    let to_scrollback = self.top == 0 && full_width && self.alt_saved.is_none();
+    if to_scrollback {
+      // Swap in blank rows; the rotate below moves them to the bottom.
+      let blank = self.pen_blank();
       for y in 0..n {
-        let line = mem::replace(&mut self.lines[y], Line::blank(self.cols));
+        let line =
+          mem::replace(&mut self.lines[y], Line::filled(self.cols, &blank));
         self.scrollback.push_back(line.trimmed());
       }
       let mut evicted = 0;
@@ -273,13 +277,11 @@ impl Grid {
       }
     }
     if full_width {
-      for y in self.top..=self.bottom {
-        if y + n <= self.bottom {
-          self.lines.swap(y, y + n);
+      self.lines[self.top..=self.bottom].rotate_left(n);
+      if !to_scrollback {
+        for y in (self.bottom + 1 - n)..=self.bottom {
+          self.blank_row(y);
         }
-      }
-      for y in (self.bottom + 1 - n)..=self.bottom {
-        self.blank_row(y);
       }
     } else {
       for y in self.top..=self.bottom {
@@ -316,7 +318,7 @@ impl Grid {
     let blank = self.pen_blank();
     let line = &mut self.lines[y];
     for cell in &mut line.cells {
-      *cell = blank.clone();
+      cell.reset(&blank);
     }
     line.wrapped = false;
   }
