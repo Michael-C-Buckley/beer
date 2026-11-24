@@ -58,6 +58,8 @@ impl App {
       ipc_clients: HashMap::new(),
       ipc_listener: None,
       ipc_socket: None,
+      helpers: Vec::new(),
+      last_bell_spawn: None,
     })
   }
 

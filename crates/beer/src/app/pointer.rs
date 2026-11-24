@@ -550,7 +550,7 @@ impl App {
   }
 
   fn maybe_open_clicked_link(
-    &self,
+    &mut self,
     idx: usize,
     pressed_link: Option<NonZeroU16>,
   ) {
@@ -560,11 +560,15 @@ impl App {
     if self.link_under_pointer(idx) != Some(pressed_link) {
       return;
     }
-    let uri = self.windows[idx]
-      .session()
-      .and_then(|session| session.term.grid().link_uri(pressed_link));
+    let uri = self.windows[idx].session().and_then(|session| {
+      session
+        .term
+        .grid()
+        .link_uri(pressed_link)
+        .map(str::to_owned)
+    });
     if let Some(uri) = uri {
-      self.open_url(uri);
+      self.open_url(&uri);
     }
   }
 

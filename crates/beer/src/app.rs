@@ -14,8 +14,8 @@ use std::{
     process::ExitStatusExt as _,
   },
   path::PathBuf,
-  process::{Command, ExitStatus, Stdio},
-  time::Instant,
+  process::{Child, Command, ExitStatus, Stdio},
+  time::{Duration, Instant},
 };
 
 use beer_protocols::codec;
@@ -27,7 +27,7 @@ use crate::{
   font::{CellMetrics, FontOptions, Fonts},
   grid::{Cell, CursorShape, Flags, Grid, UrlHit},
   ipc,
-  pty::Pty,
+  pty::{self, Pty},
   render::{BarLayout, Renderer, TabLabel},
   vt::{ClipboardOp, Notification, ResizeReport, Term},
 };
@@ -53,6 +53,10 @@ const RAPID_BLINK_MS: u64 = 250;
 const FLASH_MS: u64 = 60;
 /// Autoscroll step period while dragging past an edge.
 const AUTOSCROLL_MS: u64 = 40;
+/// Helper processes allowed to run at once.
+const MAX_HELPERS: usize = 64;
+/// Run the bell command at most this often.
+const BELL_COMMAND_INTERVAL: Duration = Duration::from_millis(250);
 /// Pause before reflowing after a live resize configure.
 const RESIZE_REFLOW_MS: u64 = 150;
 /// Output this soon after a resize is the shell redrawing for SIGWINCH, so it
@@ -396,6 +400,9 @@ pub struct App {
   /// Path of the bound daemon socket, unlinked on shutdown so a later server
   /// can bind the same path.
   ipc_socket:      Option<PathBuf>,
+  /// URL opener, bell, notify and pipe commands, reaped on SIGCHLD.
+  helpers:         Vec<Child>,
+  last_bell_spawn: Option<Instant>,
 }
 
 impl Drop for App {
@@ -784,6 +791,36 @@ impl App {
     self.windows[idx].needs_draw = true;
   }
 
+  pub(super) fn spawn_helper(
+    &mut self,
+    cmd: &mut Command,
+    what: &str,
+    stdin: Stdio,
+  ) -> Option<&mut Child> {
+    self.reap_helpers();
+    if self.helpers.len() >= MAX_HELPERS {
+      tracing::warn!("{what}: {MAX_HELPERS} helpers still running; skipped");
+      return None;
+    }
+    cmd.stdin(stdin).stdout(Stdio::null()).stderr(Stdio::null());
+    match pty::spawn_helper(cmd) {
+      Ok(child) => {
+        self.helpers.push(child);
+        self.helpers.last_mut()
+      },
+      Err(err) => {
+        tracing::warn!("{what}: {err}");
+        None
+      },
+    }
+  }
+
+  pub(super) fn reap_helpers(&mut self) {
+    self
+      .helpers
+      .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+  }
+
   /// Ring the bell for one tab. Only the tab on screen flashes.
   #[expect(
     clippy::disallowed_methods,
@@ -793,13 +830,16 @@ impl App {
     if self.config.bell.visual && self.windows[widx].active == tidx {
       self.start_flash(ctx, widx);
     }
-    if let Some((program, args)) = self.config.bell.command.split_first() {
-      let _ = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    // `yes $'\a'` must not fork a process per byte.
+    let due = self
+      .last_bell_spawn
+      .is_none_or(|last| last.elapsed() >= BELL_COMMAND_INTERVAL);
+    if due && let Some((program, args)) = self.config.bell.command.split_first()
+    {
+      self.last_bell_spawn = Some(Instant::now());
+      let mut cmd = Command::new(program);
+      cmd.args(args);
+      self.spawn_helper(&mut cmd, "bell command", Stdio::null());
     }
     if self.config.bell.urgent && !self.windows[widx].focused {
       ctx.request_attention(self.windows[widx].id);
@@ -821,7 +861,12 @@ impl App {
     clippy::disallowed_methods,
     reason = "configured notifier is a user feature"
   )]
-  fn send_notification(&self, widx: usize, tidx: usize, note: &Notification) {
+  fn send_notification(
+    &mut self,
+    widx: usize,
+    tidx: usize,
+    note: &Notification,
+  ) {
     let Some((program, args)) = self.config.notify.command.split_first() else {
       return;
     };
@@ -830,14 +875,9 @@ impl App {
       .clone()
       .or_else(|| self.windows[widx].tabs[tidx].title.clone())
       .unwrap_or_else(|| "beer".to_string());
-    let _ = Command::new(program)
-      .args(args)
-      .arg(title)
-      .arg(&note.body)
-      .stdin(Stdio::null())
-      .stdout(Stdio::null())
-      .stderr(Stdio::null())
-      .spawn();
+    let mut cmd = Command::new(program);
+    cmd.args(args).arg(title).arg(&note.body);
+    self.spawn_helper(&mut cmd, "notify command", Stdio::null());
   }
 
   fn build_renderer(

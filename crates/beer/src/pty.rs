@@ -161,21 +161,12 @@ impl Pty {
             .env_remove("LINES")
             .env_remove("TERMCAP");
 
-    // The backend can block watched signals in the parent. Clear the inherited
-    // mask before exec so terminal-generated SIGINT and SIGQUIT reach the job.
-    // SAFETY: `mask` is initialized by `sigemptyset`; these calls run only in
-    // the child before exec. `ctty` is a valid fd captured by move.
+    // Clear the mask so terminal-generated SIGINT and SIGQUIT reach the job.
+    // SAFETY: these calls run only in the child before exec. `ctty` is a
+    // valid fd captured by move.
     unsafe {
       cmd.pre_exec(move || {
-        let mut mask = zeroed();
-        if libc::sigemptyset(&raw mut mask) != 0 {
-          return Err(io::Error::last_os_error());
-        }
-        if libc::sigprocmask(libc::SIG_SETMASK, &raw const mask, null_mut())
-          != 0
-        {
-          return Err(io::Error::last_os_error());
-        }
+        clear_signal_mask()?;
         rustix::process::setsid()?;
         rustix::process::ioctl_tiocsctty(&ctty)?;
         Ok(())
@@ -217,7 +208,8 @@ impl Pty {
     set_winsize(&self.master, cols, rows, cell)
   }
 
-  /// Reap the child if it has exited.
+  /// Wait for the child to exit.
+  #[cfg(test)]
   pub fn wait(&mut self) -> io::Result<ExitStatus> {
     self.child.wait()
   }
@@ -284,6 +276,31 @@ fn install_zsh_integration(dir: &Path, command: &mut Command) {
       .env("BEER_ORIGINAL_ZDOTDIR", original)
       .env("ZDOTDIR", dir);
   }
+}
+
+/// Spawn a helper: the URL opener, or the bell, notify or pipe command. The
+/// caller has to reap it.
+#[expect(unsafe_code, reason = "pre_exec hook")]
+pub fn spawn_helper(cmd: &mut Command) -> io::Result<Child> {
+  // SAFETY: clear_signal_mask only makes async-signal-safe calls.
+  unsafe { cmd.pre_exec(clear_signal_mask) };
+  cmd.spawn()
+}
+
+/// The backend blocks the signals it watches, and children inherit the mask
+/// across exec. Called in the child, before exec.
+#[expect(unsafe_code, reason = "libc signal mask calls")]
+fn clear_signal_mask() -> io::Result<()> {
+  // SAFETY: `mask` is initialized by sigemptyset before sigprocmask reads it.
+  unsafe {
+    let mut mask = zeroed();
+    if libc::sigemptyset(&raw mut mask) != 0
+      || libc::sigprocmask(libc::SIG_SETMASK, &raw const mask, null_mut()) != 0
+    {
+      return Err(io::Error::last_os_error());
+    }
+  }
+  Ok(())
 }
 
 fn set_winsize(

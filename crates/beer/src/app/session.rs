@@ -231,8 +231,11 @@ impl App {
   ) {
     let mut code = 0u8;
     if let Some(session) = self.windows[widx].tabs[tidx].session.as_mut() {
-      match session.pty.wait() {
-        Ok(status) => code = status_code(status),
+      // A hangup doesn't mean the shell has exited, so don't block on it.
+      // Dropping the `Pty` kills it if it's still around.
+      match session.pty.try_wait() {
+        Ok(Some(status)) => code = status_code(status),
+        Ok(None) => {},
         Err(err) => tracing::warn!("reap shell: {err}"),
       }
     }
@@ -299,6 +302,7 @@ impl App {
         self.finish_child(ctx, widx, tidx, code);
       }
     }
+    self.reap_helpers();
   }
 
   /// After feeding parsed output: send replies, sync title, apply OSC 52 /
