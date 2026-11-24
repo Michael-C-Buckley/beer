@@ -87,6 +87,7 @@ impl WindowApp for App {
     if activated {
       self.focused = idx;
     }
+    self.sync_idle_inhibit(ctx, idx);
     let unspawned: Vec<usize> = self.windows[idx]
       .tabs
       .iter()
@@ -143,6 +144,7 @@ impl WindowApp for App {
     } else {
       self.windows[idx].keys_down.clear();
     }
+    self.sync_idle_inhibit(ctx, idx);
     self.report_focus(ctx, idx, focused);
     self.windows[idx].needs_draw = true;
     self.flush_redraw(ctx);
