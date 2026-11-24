@@ -25,8 +25,8 @@ use crate::ipc;
 
 impl WindowApp for App {
   fn start(&mut self, ctx: &mut dyn WindowCtx) {
-    if self.server {
-      match ipc::bind_listener() {
+    if let Some(instance) = self.ipc_instance.as_deref() {
+      match ipc::bind_listener(instance) {
         Ok((listener, path)) => {
           let _ = listener.set_nonblocking(true);
           ctx.watch_readable(listener.as_raw_fd(), IPC_LISTEN_TOKEN);

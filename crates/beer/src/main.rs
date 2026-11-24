@@ -57,7 +57,7 @@ fn run(cli: Cli) -> misstep::Result<ExitCode> {
       command: cli.command.clone(),
       hold:    cli.hold,
     };
-    match ipc::run_client(&req) {
+    match ipc::run_client(&req, &beer_wayland::instance_name()) {
       Ok(code) => return Ok(ExitCode::from(code)),
       // No server (or it went away mid-handshake): run our own window.
       Err(err) => tracing::debug!("no server, running standalone: {err}"),
@@ -78,7 +78,8 @@ fn run(cli: Cli) -> misstep::Result<ExitCode> {
     command: cli.command,
     hold:    cli.hold,
   };
-  let app = app::App::new(config, paths, cli.server, initial)?;
+  let ipc_instance = cli.server.then(beer_wayland::instance_name);
+  let app = app::App::new(config, paths, ipc_instance, initial)?;
   let code = beer_wayland::run(Box::new(app))?;
   Ok(ExitCode::from(code))
 }

@@ -391,7 +391,7 @@ pub struct App {
   clipboard:       String,
   primary_clip:    String,
   exit_code:       u8,
-  server:          bool,
+  ipc_instance:    Option<String>,
   resident:        bool,
   /// Monotonic token allocator for per-window/per-client sources.
   next_token:      u64,

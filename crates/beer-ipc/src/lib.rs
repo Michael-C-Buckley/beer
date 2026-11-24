@@ -40,7 +40,7 @@ pub struct OpenRequest {
   pub hold:    bool,
 }
 
-/// The daemon socket on `$XDG_RUNTIME_DIR/beer-$WAYLAND_DISPLAY.sock`.
+/// The daemon socket for the selected graphical session.
 ///
 /// Daemon IPC carries a client's environment and starts a shell as the server,
 /// so it must live in the user's private runtime directory rather than a
@@ -49,13 +49,13 @@ pub struct OpenRequest {
 /// # Errors
 ///
 /// Fails if `XDG_RUNTIME_DIR` is unset/empty or does not resolve to a private,
-/// user-owned directory.
+/// user-owned directory, or if `instance` is not a socket name.
 #[expect(
   clippy::absolute_paths,
   reason = "daemon discovery intentionally uses the process environment and \
             runtime directory"
 )]
-pub fn socket_path() -> io::Result<PathBuf> {
+fn socket_path(instance: &str) -> io::Result<PathBuf> {
   let dir = std::env::var_os("XDG_RUNTIME_DIR")
     .filter(|value| !value.is_empty())
     .map(PathBuf::from)
@@ -75,9 +75,7 @@ pub fn socket_path() -> io::Result<PathBuf> {
       "XDG_RUNTIME_DIR must be a private directory owned by this user",
     ));
   }
-  let display =
-    std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
-  socket_path_in(&dir, &display)
+  socket_path_in(&dir, instance)
 }
 
 /// Bind the daemon listener with owner-only access, replacing only a stale
@@ -91,7 +89,9 @@ pub fn socket_path() -> io::Result<PathBuf> {
   unsafe_code,
   reason = "systemd socket activation transfers ownership of fd 3"
 )]
-pub fn bind_listener() -> io::Result<(UnixListener, Option<PathBuf>)> {
+pub fn bind_listener(
+  instance: &str,
+) -> io::Result<(UnixListener, Option<PathBuf>)> {
   if let Some(fd) = activation_fd(
     process::id(),
     env::var("LISTEN_PID").ok().as_deref(),
@@ -102,7 +102,7 @@ pub fn bind_listener() -> io::Result<(UnixListener, Option<PathBuf>)> {
     let listener = unsafe { UnixListener::from_raw_fd(fd) };
     return Ok((listener, None));
   }
-  let path = socket_path()?;
+  let path = socket_path(instance)?;
   let listener = bind_listener_at(&path)?;
   Ok((listener, Some(path)))
 }
@@ -139,14 +139,14 @@ fn activation_fd(
   }
 }
 
-fn socket_path_in(dir: &Path, display: &str) -> io::Result<PathBuf> {
-  if display.is_empty() || display.contains('/') {
+fn socket_path_in(dir: &Path, instance: &str) -> io::Result<PathBuf> {
+  if instance.is_empty() || instance.contains('/') {
     return Err(io::Error::new(
       io::ErrorKind::InvalidInput,
-      "WAYLAND_DISPLAY must be a socket name",
+      "daemon instance must be a socket name",
     ));
   }
-  Ok(dir.join(format!("beer-{display}.sock")))
+  Ok(dir.join(format!("beer-{instance}.sock")))
 }
 
 fn bind_listener_at(path: &Path) -> io::Result<UnixListener> {
@@ -261,8 +261,8 @@ impl OpenRequest {
 /// # Errors
 ///
 /// Returns an error if no server is listening.
-pub fn run_client(req: &OpenRequest) -> io::Result<u8> {
-  let mut stream = UnixStream::connect(socket_path()?)?;
+pub fn run_client(req: &OpenRequest, instance: &str) -> io::Result<u8> {
+  let mut stream = UnixStream::connect(socket_path(instance)?)?;
   stream.write_all(&req.encode())?;
   let mut code = [0u8; 1];
   match stream.read_exact(&mut code) {

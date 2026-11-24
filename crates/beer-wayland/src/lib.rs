@@ -15,3 +15,11 @@ mod run;
 mod state;
 
 pub use run::run;
+
+/// Identify the compositor instance for daemon discovery without connecting.
+#[must_use]
+pub fn instance_name() -> String {
+  use std::env;
+
+  env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into())
+}
