@@ -68,6 +68,7 @@ dependencies = [
  "image",
  "libc",
  "lru",
+ "memmap2",
  "misstep",
  "pound",
  "rustix",

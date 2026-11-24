@@ -23,6 +23,7 @@ harfbuzz_rs_now.workspace      = true
 image.workspace                = true
 libc.workspace                 = true
 lru.workspace                  = true
+memmap2.workspace              = true
 misstep.workspace              = true
 pound.workspace                = true
 rustix.workspace               = true
