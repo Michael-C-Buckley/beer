@@ -304,12 +304,7 @@ impl Renderer {
   /// margins untouched.
   pub fn clear(&self, pixels: &mut [u8], dims: (usize, usize), theme: &Theme) {
     let (width, height) = dims;
-    let mut canvas = Canvas {
-      pixels,
-      width,
-      height,
-      blend: self.blend_for(theme),
-    };
+    let mut canvas = Canvas::new(pixels, width, height, self.blend_for(theme));
     canvas.fill_rect_a(
       0,
       0,
@@ -340,12 +335,7 @@ impl Renderer {
     // back to grayscale (see `sub_mode`).
     let opaque_bg = theme.alpha == 0xFF;
     let (width, height) = dims;
-    let mut canvas = Canvas {
-      pixels,
-      width,
-      height,
-      blend: self.blend_for(theme),
-    };
+    let mut canvas = Canvas::new(pixels, width, height, self.blend_for(theme));
     let m = self.fonts.metrics();
     let (pad_x, pad_y) = self.pad;
     let cols = grid.cols();
@@ -667,12 +657,7 @@ impl Renderer {
     text: &str,
   ) {
     let (width, height) = dims;
-    let mut canvas = Canvas {
-      pixels,
-      width,
-      height,
-      blend: self.blend_for(theme),
-    };
+    let mut canvas = Canvas::new(pixels, width, height, self.blend_for(theme));
     let m = self.fonts.metrics();
     let (pad_x, pad_y) = self.pad;
     let row_top = pad_y + row as i32 * m.height as i32;
@@ -712,12 +697,7 @@ impl Renderer {
     text: &str,
   ) {
     let (width, height) = dims;
-    let mut canvas = Canvas {
-      pixels,
-      width,
-      height,
-      blend: self.blend_for(theme),
-    };
+    let mut canvas = Canvas::new(pixels, width, height, self.blend_for(theme));
     let m = self.fonts.metrics();
     let (pad_x, pad_y) = self.pad;
     let row_top = pad_y + row as i32 * m.height as i32;
@@ -751,12 +731,7 @@ impl Renderer {
     text: &str,
   ) {
     let (width, height) = dims;
-    let mut canvas = Canvas {
-      pixels,
-      width,
-      height,
-      blend: self.blend_for(theme),
-    };
+    let mut canvas = Canvas::new(pixels, width, height, self.blend_for(theme));
     let m = self.fonts.metrics();
     let (pad_x, pad_y) = self.pad;
     let row_top = pad_y + row as i32 * m.height as i32;

@@ -60,12 +60,7 @@ fn wide_fit_rejects_an_orphaned_continuation() {
 fn render_glyph(c: char, size: i32) -> impl Fn(i32, i32) -> bool {
   let n = size as usize;
   let mut buf = vec![0u8; n * n * 4];
-  let mut canvas = Canvas {
-    pixels: &mut buf,
-    width:  n,
-    height: n,
-    blend:  AlphaBlending::Native,
-  };
+  let mut canvas = Canvas::new(&mut buf, n, n, AlphaBlending::Native);
   let m = CellMetrics {
     width:  size as u32,
     height: size as u32,
@@ -97,12 +92,7 @@ fn glyph_ink_stays_inside_repainted_row() {
       narrow: false,
     };
     let mut pixels = vec![0u8; 7 * 4];
-    let mut canvas = Canvas {
-      pixels: &mut pixels,
-      width:  1,
-      height: 7,
-      blend:  AlphaBlending::Native,
-    };
+    let mut canvas = Canvas::new(&mut pixels, 1, 7, AlphaBlending::Native);
     super::glyph::blit_glyph(
       &mut canvas,
       &glyph,
@@ -159,12 +149,8 @@ fn powerline_slants_tile_and_antialias() {
     for c in ['\u{e0b8}', '\u{e0ba}', '\u{e0bc}', '\u{e0be}'] {
       assert!(is_geometric(c));
       let mut pixels = vec![0; width * height * 4];
-      let mut canvas = Canvas {
-        pixels: &mut pixels,
-        width,
-        height,
-        blend: AlphaBlending::Native,
-      };
+      let mut canvas =
+        Canvas::new(&mut pixels, width, height, AlphaBlending::Native);
       let metrics = CellMetrics {
         width:  u32::try_from(width).unwrap(),
         height: u32::try_from(height).unwrap(),
@@ -267,22 +253,12 @@ fn blend_endpoints_hold_in_all_modes() {
   ] {
     // Zero coverage leaves the (black) background untouched.
     let mut buf = vec![0u8; 4];
-    let mut c = Canvas {
-      pixels: &mut buf,
-      width:  1,
-      height: 1,
-      blend:  mode,
-    };
+    let mut c = Canvas::new(&mut buf, 1, 1, mode);
     c.blend(0, 0, Rgb(255, 255, 255), 0);
     assert_eq!(buf[2], 0, "{mode:?}: zero coverage keeps the background");
     // Full coverage paints the foreground.
     let mut buf = vec![0u8; 4];
-    let mut c = Canvas {
-      pixels: &mut buf,
-      width:  1,
-      height: 1,
-      blend:  mode,
-    };
+    let mut c = Canvas::new(&mut buf, 1, 1, mode);
     c.blend(0, 0, Rgb(255, 255, 255), 255);
     assert!(
       buf[2] >= 254,
@@ -297,12 +273,7 @@ fn native_blend_preserves_translucent_destination_alpha() {
   // half-transparent background must remain translucent; forcing alpha to
   // 255 creates the dark fringe seen around antialiased text.
   let mut buf = vec![30, 40, 50, 128];
-  let mut canvas = Canvas {
-    pixels: &mut buf,
-    width:  1,
-    height: 1,
-    blend:  AlphaBlending::Native,
-  };
+  let mut canvas = Canvas::new(&mut buf, 1, 1, AlphaBlending::Native);
   canvas.blend(0, 0, Rgb(255, 255, 255), 128);
   assert_eq!(buf, [142, 147, 152, 191]);
 }
@@ -310,12 +281,7 @@ fn native_blend_preserves_translucent_destination_alpha() {
 #[test]
 fn rgba_blend_uses_premultiplied_source_over() {
   let mut buf = vec![10, 20, 30, 64];
-  let mut canvas = Canvas {
-    pixels: &mut buf,
-    width:  1,
-    height: 1,
-    blend:  AlphaBlending::Native,
-  };
+  let mut canvas = Canvas::new(&mut buf, 1, 1, AlphaBlending::Native);
   canvas.blend_rgba(0, 0, [200, 100, 50, 128]);
   assert_eq!(buf, [29, 59, 114, 159]);
 }
@@ -327,12 +293,7 @@ fn diagonal_is_antialiased() {
   // least one pixel is partially covered (white fg → blue byte in 1..255).
   let n = 24usize;
   let mut buf = vec![0u8; n * n * 4];
-  let mut canvas = Canvas {
-    pixels: &mut buf,
-    width:  n,
-    height: n,
-    blend:  AlphaBlending::Native,
-  };
+  let mut canvas = Canvas::new(&mut buf, n, n, AlphaBlending::Native);
   let m = CellMetrics {
     width:  u32::try_from(n).unwrap_or(u32::MAX),
     height: u32::try_from(n).unwrap_or(u32::MAX),
