@@ -11,7 +11,8 @@
 //! emboldening outlines (`embolden_outline`), and reading fontconfig's hinting
 //! switch (`fontconfig_hinting`).
 use std::{
-  collections::HashMap,
+  collections::{HashMap, HashSet},
+  ffi::{c_int, c_void},
   fmt,
   fs,
   num::NonZeroUsize,
@@ -20,12 +21,13 @@ use std::{
 
 use flub::Error;
 use fontconfig::{CharSet, Fontconfig, Pattern};
-use freetype::{Face, LcdFilter, Library};
+use freetype::{Face, LcdFilter, Library, face::LoadFlag};
 use harfbuzz_rs_now as harfbuzz;
 use lru::LruCache;
 use unicode_width::UnicodeWidthChar;
 
 mod raster;
+mod select;
 
 pub use raster::sample_bilinear;
 use raster::{
@@ -37,6 +39,8 @@ use raster::{
   fixed_px,
   fontconfig_hinting,
   is_join_control,
+  load_flags,
+  open_face,
   parse_features,
   parse_variations,
   rasterize,
@@ -48,8 +52,9 @@ use raster::{
   synth_flags,
   whole_px,
 };
+use select::{Choice, choose_faces};
 
-use crate::config::{GlyphOverflow, Hinting, Subpixel};
+use crate::config::{GlyphOverflow, Hinting, RenderStyle, Subpixel};
 
 /// Upper bound on cached glyphs; the working set of a terminal is far smaller,
 /// but this caps memory under adversarial all-of-Unicode output.
@@ -95,6 +100,8 @@ pub struct FontOptions<'a> {
   /// Whether to shape runs (ligatures, contextual alternates).
   pub ligatures:          bool,
   pub size_px:            f64,
+  /// Output resolution, 96 at scale 1.
+  pub dpi:                f64,
   /// Grid-fitting strength. `None` follows fontconfig for the primary family.
   pub hinting:            Option<Hinting>,
   /// Pixels added to the cell advance width, height, and baseline offset.
@@ -106,6 +113,9 @@ pub struct FontOptions<'a> {
   /// When a glyph too wide for its cell may spread into the next one.
   pub overflow:           GlyphOverflow,
   pub subpixel:           Subpixel,
+  /// Which terminal's face selection, fallback, metrics and glyph fitting to
+  /// follow.
+  pub render_style:       RenderStyle,
 }
 
 impl<'a> FontOptions<'a> {
@@ -122,6 +132,7 @@ impl<'a> FontOptions<'a> {
       features: &[],
       ligatures: true,
       size_px,
+      dpi: 96.0,
       hinting: None,
       adjust_width: 0,
       adjust_height: 0,
@@ -129,6 +140,7 @@ impl<'a> FontOptions<'a> {
       thicken: false,
       overflow: GlyphOverflow::WhenFollowedBySpace,
       subpixel,
+      render_style: RenderStyle::Foot,
     }
   }
 }
@@ -251,10 +263,14 @@ pub struct Fonts {
   fontconfig:        Fontconfig,
   family:            String,
   size_px:           f64,
+  /// Output resolution, 96 at scale 1.
+  dpi:               f64,
   /// Subpixel order for LCD rendering; `None` keeps grayscale coverage.
   subpixel:          Subpixel,
   /// Outline grid-fitting strength for every rasterization.
   hinting:           Hinting,
+  /// Which terminal's face selection, metrics and glyph fitting to follow.
+  render_style:      RenderStyle,
   /// Thicken every glyph by one coverage pixel.
   thicken:           bool,
   /// When a glyph too wide for its cell may spread into the next one.
@@ -266,6 +282,9 @@ pub struct Fonts {
   /// Per-style family override; slot 0 (regular) is unused. `None` resolves
   /// the primary family's style variant instead.
   style_family:      [Option<String>; 4],
+  /// Kitty's face for each style, by [`Style::index`], under the Kitty render
+  /// style; `None` resolves styles through fontconfig's style names.
+  chosen:            Option<[Choice; 4]>,
   /// Parsed variation-axis settings `(tag, value)` applied to named faces.
   variations:        Vec<(u32, f32)>,
   /// Parsed OpenType feature settings passed to every shaping call.
@@ -282,14 +301,26 @@ pub struct Fonts {
   faces:             Vec<FaceEntry>,
   /// Index of each style variant, by [`Style::index`]; filled on demand.
   styled:            [Option<usize>; 4],
-  /// Fallback faces resolved by coverage, deduplicated by file path.
+  /// Foot's fallback faces resolved by coverage, deduplicated by file path.
   fallbacks:         HashMap<PathBuf, usize>,
-  /// Fontconfig's choice for each code point, independent of loaded faces.
-  fallback_matches:  LruCache<char, usize>,
+  /// Kitty's fallback faces, deduplicated by file and face index, which
+  /// also selects a variable font's named instance.
+  kitty_fallbacks:   HashMap<(PathBuf, u32), usize>,
+  /// Fontconfig's choice for each code point and [`Style::index`],
+  /// independent of loaded faces. Only kitty's matching varies by style.
+  fallback_matches:  LruCache<(char, usize), usize>,
+  /// Fallback faces whose italic match carries fontconfig's synthetic slant.
+  slanted:           HashSet<usize>,
   /// Glyphs keyed by `(char, style, cells)` (the common, unshaped path).
   cache:             LruCache<(char, usize, u32), Glyph>,
   /// Glyphs keyed by `(glyph index, face, style, span)` (the shaped path).
   gcache:            LruCache<(u32, usize, usize, Option<u32>), Glyph>,
+  /// [`Self::glyph_id`]'s answers keyed by `(char, style)`.
+  glyph_ids:         LruCache<(char, usize), (usize, u32, Style)>,
+  /// [`Self::kitty_spread`]'s answers keyed by `(char, style)`.
+  spreads:           LruCache<(char, usize), u32>,
+  /// Kitty's rescaled glyphs keyed by `(glyph index, face, style, cells)`.
+  rescaled:          LruCache<(u32, usize, usize, u32), Glyph>,
   /// Shaped clusters keyed by `(cluster string, style)`.
   shape_cache:       LruCache<(Box<str>, usize), Option<ShapedCluster>>,
   /// Shaped runs keyed by `(run string, style)`.
@@ -333,19 +364,42 @@ impl Fonts {
       .or_else(|| fontconfig_hinting(&fontconfig, options.family, size_px))
       .unwrap_or_default();
     let variations = parse_variations(options.variations);
-    let regular = resolve_face(
-      &library,
-      &fontconfig,
-      options.family,
-      Style::default(),
-      size_px,
-      &variations,
-    )?;
+    let chosen = (options.render_style == RenderStyle::Kitty)
+      .then(|| {
+        choose_faces(&fontconfig, options.family, [
+          options.bold_family,
+          options.italic_family,
+          options.bold_italic_family,
+        ])
+      })
+      .flatten();
+    let regular = match &chosen {
+      Some([medium, ..]) => {
+        open_face(
+          &library,
+          medium.path.clone(),
+          medium.index,
+          size_px,
+          &variations,
+        )?
+      },
+      None => {
+        resolve_face(
+          &library,
+          &fontconfig,
+          options.family,
+          Style::default(),
+          size_px,
+          &variations,
+        )?
+      },
+    };
     let natural = cell_metrics(
       &regular.face,
       options.family,
       subpixel != Subpixel::None,
       hinting,
+      options.render_style,
     )?;
     let metrics = adjust_metrics(
       natural,
@@ -367,13 +421,16 @@ impl Fonts {
       fontconfig,
       family: options.family.to_owned(),
       size_px,
+      dpi: options.dpi,
       subpixel,
       hinting,
+      render_style: options.render_style,
       thicken: options.thicken,
       overflow: options.overflow,
       metrics,
       natural_width: [natural.width.max(metrics.width); 4],
       style_family,
+      chosen,
       variations,
       features: parse_features(options.features),
       ligatures: options.ligatures,
@@ -383,9 +440,14 @@ impl Fonts {
       faces: vec![regular],
       styled: [Some(0), None, None, None],
       fallbacks: HashMap::new(),
+      kitty_fallbacks: HashMap::new(),
       fallback_matches: LruCache::new(cap(GLYPH_CACHE_CAP)?),
+      slanted: HashSet::new(),
       cache: LruCache::new(cap(GLYPH_CACHE_CAP)?),
       gcache: LruCache::new(cap(GLYPH_CACHE_CAP)?),
+      glyph_ids: LruCache::new(cap(GLYPH_CACHE_CAP)?),
+      spreads: LruCache::new(cap(GLYPH_CACHE_CAP)?),
+      rescaled: LruCache::new(cap(SHAPE_CACHE_CAP)?),
       shape_cache: LruCache::new(cap(SHAPE_CACHE_CAP)?),
       run_cache: LruCache::new(cap(SHAPE_CACHE_CAP)?),
     })
@@ -393,6 +455,10 @@ impl Fonts {
 
   pub const fn metrics(&self) -> CellMetrics {
     self.metrics
+  }
+
+  pub const fn dpi(&self) -> f64 {
+    self.dpi
   }
 
   /// Whether run shaping (ligatures, contextual alternates) is enabled.
@@ -438,10 +504,8 @@ impl Fonts {
     if !self.cache.contains(&key) {
       let lcd = self.subpixel != Subpixel::None;
       let idx = self.face_for(c, style)?;
+      let (synth_bold, synth_italic) = self.synthesis(idx, style);
       let face = &self.faces[idx].face;
-      // Synthesize bold/italic only when the resolved face lacks the real
-      // variant (most monospace families ship both).
-      let (synth_bold, synth_italic) = synth_flags(face, style);
       let bold = embolden(synth_bold, self.thicken);
       let span = self.span(idx, cells);
       let glyph =
@@ -487,17 +551,135 @@ impl Fonts {
   ) -> Result<&Glyph, FontError> {
     let span = cells.and_then(|n| self.span(face_idx, n));
     let key = (gid, face_idx, style.index(), span.map(|s| s.width));
+    let (synth_bold, synth_italic) = self.synthesis(face_idx, style);
     let face = &self.faces[face_idx].face;
     let lcd = self.subpixel != Subpixel::None;
     let (hinting, thicken) = (self.hinting, self.thicken);
     let height = self.metrics.height;
     self.gcache.try_get_or_insert(key, || {
-      let (synth_bold, synth_italic) = synth_flags(face, style);
       let bold = embolden(synth_bold, thicken);
       let glyph =
         rasterize_index(face, gid, bold, synth_italic, lcd, hinting, span)?;
       Ok(scale_color(glyph, height))
     })
+  }
+
+  /// The face and glyph index drawing `c` in `style`, and the style kitty
+  /// renders it in. A Nerd Font icon from a coverage fallback renders plain,
+  /// like the fallback match that found it.
+  pub fn glyph_id(
+    &mut self,
+    c: char,
+    style: Style,
+  ) -> Result<(usize, u32, Style), FontError> {
+    if let Some(&found) = self.glyph_ids.get(&(c, style.index())) {
+      return Ok(found);
+    }
+    let idx = self.face_for(c, style)?;
+    let code = usize::try_from(u32::from(c)).unwrap_or(usize::MAX);
+    let gid = self.faces[idx].face.get_char_index(code).unwrap_or(0);
+    let fallback = self.styled[style.index()] != Some(idx)
+      && !self.fallback_chain.contains(&idx);
+    let glyph_style = if fallback && is_nerd_font_codepoint(c) {
+      Style::default()
+    } else {
+      style
+    };
+    self
+      .glyph_ids
+      .put((c, style.index()), (idx, gid, glyph_style));
+    Ok((idx, gid, glyph_style))
+  }
+
+  /// How many cells `c` in `style` may spread over, taking the spaces after
+  /// it. Kitty sizes private use characters, non-emoji dingbats and symbols
+  /// from fallback faces by their ink, and keeps everything else to one cell.
+  pub fn kitty_spread(
+    &mut self,
+    c: char,
+    style: Style,
+  ) -> Result<u32, FontError> {
+    if let Some(&spread) = self.spreads.get(&(c, style.index())) {
+      return Ok(spread);
+    }
+    let idx = self.face_for(c, style)?;
+    let main = self.styled[style.index()] == Some(idx);
+    if !((!main && is_symbol(c)) || is_private_use(c) || is_text_dingbat(c)) {
+      self.spreads.put((c, style.index()), 1);
+      return Ok(1);
+    }
+    let face = &self.faces[idx].face;
+    let code = usize::try_from(u32::from(c)).unwrap_or(usize::MAX);
+    let gid = face.get_char_index(code).unwrap_or(0);
+    let flags =
+      load_flags(false, self.hinting) - LoadFlag::RENDER - LoadFlag::COLOR;
+    face.load_glyph(gid, flags)?;
+    let slot = face.glyph();
+    let width = match slot.bitmap().width() {
+      0 => slot.metrics().width / 64,
+      bitmap => i64::from(bitmap),
+    };
+    let cells = u32::try_from(width)
+      .unwrap_or(0)
+      .div_ceil(self.metrics.width)
+      .max(1);
+    self.spreads.put((c, style.index()), cells);
+    Ok(cells)
+  }
+
+  /// Kitty's bitmap for glyph `gid` of `face_idx` in a `cells`-wide sprite,
+  /// and whether it was rescaled. As in kitty's `render_bitmap`, a glyph too
+  /// wide for the sprite re-renders proportionally smaller, unless the
+  /// overhang is small enough to trim from an italic or crop from one cell.
+  #[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "kitty computes the rescaled size in f32"
+  )]
+  pub fn kitty_glyph(
+    &mut self,
+    face_idx: usize,
+    gid: u32,
+    style: Style,
+    cells: u32,
+  ) -> Result<(&Glyph, bool), FontError> {
+    let cell = self.metrics.width;
+    let limit = cell * cells;
+    let width = self.indexed(face_idx, gid, style, None)?.width;
+    let extra = width.saturating_sub(limit);
+    let keep = extra <= 1
+      || (style.italic && extra < cell / 2)
+      || (cells == 1 && (extra <= 2 || extra * 10 <= cell * 2))
+      || !self.faces[face_idx].face.is_scalable();
+    if keep {
+      return Ok((self.indexed(face_idx, gid, style, None)?, false));
+    }
+    let key = (gid, face_idx, style.index(), cells);
+    if !self.rescaled.contains(&key) {
+      let (synth_bold, synth_italic) = self.synthesis(face_idx, style);
+      let thickening = embolden(synth_bold, self.thicken);
+      let face = &self.faces[face_idx].face;
+      let lcd = self.subpixel != Subpixel::None;
+      // Kitty scales the size in 26.6 points and truncates it before
+      // FreeType converts it to pixels at the integral DPI.
+      let dpi = self.dpi.trunc();
+      let points = (self.size_px * 72.0 / dpi * 64.0).round() as f32;
+      let scaled = f64::from((points * (limit as f32 / width as f32)).trunc());
+      size_face(face, ((scaled * dpi + 36.0) / 72.0).trunc() / 64.0)?;
+      let glyph = rasterize_index(
+        face,
+        gid,
+        thickening,
+        synth_italic,
+        lcd,
+        self.hinting,
+        None,
+      );
+      size_face(face, self.size_px)?;
+      self.rescaled.put(key, glyph?);
+    }
+    let glyph = self.rescaled.get(&key).ok_or(FontError::CacheInvariant)?;
+    Ok((glyph, true))
   }
 
   /// The cells a glyph from `face_idx` is fitted into. The configured faces
@@ -537,8 +719,8 @@ impl Fonts {
     scale: f32,
   ) -> Result<Glyph, FontError> {
     let idx = self.face_for(c, style)?;
+    let (synth_bold, synth_italic) = self.synthesis(idx, style);
     let face = &self.faces[idx].face;
-    let (synth_bold, synth_italic) = synth_flags(face, style);
     let bold = synth_bold || self.thicken;
     rasterize_scaled(face, c, scale.max(0.01), bold, synth_italic)
   }
@@ -708,7 +890,8 @@ impl Fonts {
     if face_has_glyph(&self.faces[styled].face, c) {
       return Ok(styled);
     }
-    if let Some(regular) = self.styled[0]
+    if self.chosen.is_none()
+      && let Some(regular) = self.styled[0]
       && regular != styled
       && face_has_glyph(&self.faces[regular].face, c)
     {
@@ -721,7 +904,12 @@ impl Fonts {
         return Ok(idx);
       }
     }
-    Ok(self.load_fallback(c)?.unwrap_or(styled))
+    let fallback = if self.chosen.is_some() {
+      self.load_kitty_fallback(c, style)
+    } else {
+      self.load_fallback(c)?
+    };
+    Ok(fallback.unwrap_or(styled))
   }
 
   /// Resolve the configured fallback families to faces once, in order. A
@@ -751,6 +939,23 @@ impl Fonts {
     }
   }
 
+  /// Whether `face_idx` must synthesize bold and italic for `style`. Kitty
+  /// never emboldens, and slants only the faces fontconfig marks for a
+  /// synthetic slant. Foot synthesizes whatever the face's style flags lack.
+  fn synthesis(&self, face_idx: usize, style: Style) -> (bool, bool) {
+    let face = &self.faces[face_idx].face;
+    let Some(chosen) = &self.chosen else {
+      return synth_flags(face, style);
+    };
+    if self.styled[style.index()] == Some(face_idx) {
+      return (false, chosen[style.index()].synthetic_italic);
+    }
+    if self.slanted.contains(&face_idx) {
+      return (false, style.italic);
+    }
+    (false, synth_flags(face, style).1)
+  }
+
   /// Lazily load the face for `style`, caching regular's index if the variant
   /// cannot be resolved so the lookup is not retried per glyph.
   fn styled_face(&mut self, style: Style) -> Result<usize, FontError> {
@@ -761,17 +966,39 @@ impl Fonts {
     let family = self.style_family[style.index()]
       .as_deref()
       .unwrap_or(&self.family);
-    let idx = match resolve_face(
-      &self.library,
-      &self.fontconfig,
-      family,
-      style,
-      self.size_px,
-      &self.variations,
-    ) {
+    let entry = match &self.chosen {
+      Some(chosen) => {
+        let choice = &chosen[style.index()];
+        open_face(
+          &self.library,
+          choice.path.clone(),
+          choice.index,
+          self.size_px,
+          &self.variations,
+        )
+      },
+      None => {
+        resolve_face(
+          &self.library,
+          &self.fontconfig,
+          family,
+          style,
+          self.size_px,
+          &self.variations,
+        )
+      },
+    };
+    let idx = match entry {
       Ok(entry) => {
         let lcd = self.subpixel != Subpixel::None;
-        if let Ok(m) = cell_metrics(&entry.face, family, lcd, self.hinting) {
+        let style_metrics = cell_metrics(
+          &entry.face,
+          family,
+          lcd,
+          self.hinting,
+          self.render_style,
+        );
+        if let Ok(m) = style_metrics {
           self.natural_width[style.index()] = m.width.max(self.metrics.width);
         }
         self.faces.push(entry);
@@ -785,7 +1012,7 @@ impl Fonts {
 
   /// Ask fontconfig for a font covering `c`, load it, and remember it.
   fn load_fallback(&mut self, c: char) -> Result<Option<usize>, FontError> {
-    if let Some(&idx) = self.fallback_matches.get(&c) {
+    if let Some(&idx) = self.fallback_matches.get(&(c, 0)) {
       return Ok(Some(idx));
     }
     let mut charset = CharSet::new(&self.fontconfig)?;
@@ -797,7 +1024,7 @@ impl Fonts {
 
     let path = PathBuf::from(matched.filename()?);
     if let Some(&idx) = self.fallbacks.get(&path) {
-      self.fallback_matches.put(c, idx);
+      self.fallback_matches.put((c, 0), idx);
       return Ok(Some(idx));
     }
     let index = matched.face_index().unwrap_or(0);
@@ -815,9 +1042,133 @@ impl Fonts {
     });
     let idx = self.faces.len() - 1;
     self.fallbacks.insert(path, idx);
-    self.fallback_matches.put(c, idx);
+    self.fallback_matches.put((c, 0), idx);
     Ok(Some(idx))
   }
+
+  /// Kitty's fallback for `c` in `style`, cached per code point and style.
+  /// Nerd Font icons ignore the style, since their glyphs do not vary with it
+  /// and a styled match finds unrelated text fonts that happen to cover them.
+  fn load_kitty_fallback(&mut self, c: char, style: Style) -> Option<usize> {
+    let match_style = if is_nerd_font_codepoint(c) {
+      Style::default()
+    } else {
+      style
+    };
+    let cell = (c, match_style.index());
+    if let Some(&idx) = self.fallback_matches.get(&cell) {
+      return Some(idx);
+    }
+    let matched = select::fallback(
+      &self.fontconfig,
+      c,
+      match_style.bold,
+      match_style.italic,
+    )?;
+    let file = (matched.path, matched.index);
+    let idx = if let Some(&idx) = self.kitty_fallbacks.get(&file) {
+      idx
+    } else {
+      let entry =
+        open_face(&self.library, file.0.clone(), file.1, self.size_px, &[])
+          .ok()?;
+      self.faces.push(entry);
+      let idx = self.faces.len() - 1;
+      self.kitty_fallbacks.insert(file, idx);
+      idx
+    };
+    if matched.synthetic_italic {
+      self.slanted.insert(idx);
+    }
+    self.fallback_matches.put(cell, idx);
+    Some(idx)
+  }
+}
+
+/// Whether `c` is in a Unicode symbol category, which kitty spreads over the
+/// spaces after it when a fallback face draws it.
+#[expect(
+  unsafe_code,
+  reason = "harfbuzz_rs_now does not export HarfBuzz's Unicode functions"
+)]
+fn is_symbol(c: char) -> bool {
+  const CURRENCY_SYMBOL: c_int = 23;
+  const OTHER_SYMBOL: c_int = 26;
+  unsafe extern "C" {
+    fn hb_unicode_funcs_get_default() -> *mut c_void;
+    fn hb_unicode_general_category(funcs: *mut c_void, unicode: u32) -> c_int;
+  }
+  // SAFETY: the default Unicode functions are a static HarfBuzz object that
+  // lives for the whole process.
+  let category = unsafe {
+    hb_unicode_general_category(hb_unicode_funcs_get_default(), u32::from(c))
+  };
+  (CURRENCY_SYMBOL..=OTHER_SYMBOL).contains(&category)
+}
+
+const fn is_private_use(c: char) -> bool {
+  matches!(
+    c as u32,
+    0xe000..=0xf8ff | 0xf_0000..=0xf_fffd | 0x10_0000..=0x10_fffd
+  )
+}
+
+/// Whether `c` is a dingbat or enclosed alphanumeric without an emoji form,
+/// from the Unicode emoji sequences kitty builds its tables from.
+const fn is_text_dingbat(c: char) -> bool {
+  match c as u32 {
+    0x2702
+    | 0x2705
+    | 0x2708..=0x270D
+    | 0x270F
+    | 0x2712
+    | 0x2714
+    | 0x2716
+    | 0x271D
+    | 0x2721
+    | 0x2728
+    | 0x2733
+    | 0x2734
+    | 0x2744
+    | 0x2747
+    | 0x274C
+    | 0x274E
+    | 0x2753..=0x2755
+    | 0x2757
+    | 0x2763
+    | 0x2764
+    | 0x2795..=0x2797
+    | 0x27A1
+    | 0x27B0
+    | 0x27BF
+    | 0x1F170
+    | 0x1F171
+    | 0x1F17E
+    | 0x1F17F
+    | 0x1F18E
+    | 0x1F191..=0x1F19A
+    | 0x1F1E6..=0x1F1FF => false,
+    code => matches!(code, 0x2700..=0x27bf | 0x1f100..=0x1f1ff),
+  }
+}
+
+/// The Private Use Area ranges of the Nerd Fonts glyph sets, as kitty lists
+/// them.
+const fn is_nerd_font_codepoint(c: char) -> bool {
+  matches!(
+    c as u32,
+    0xe000..=0xe00a
+      | 0xe0a0..=0xe0d7
+      | 0xe200..=0xe2a9
+      | 0xe300..=0xe3e3
+      | 0xe5fa..=0xe6b7
+      | 0xe700..=0xe8ef
+      | 0xea60..=0xec1e
+      | 0xed00..=0xf2ff
+      | 0xf300..=0xf381
+      | 0xf400..=0xf533
+      | 0xf0001..=0xf1af0
+  )
 }
 
 #[expect(unsafe_code, reason = "memory-mapping a font file")]

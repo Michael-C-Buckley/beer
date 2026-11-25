@@ -258,11 +258,11 @@ impl Default for Url {
 /// How glyph coverage is composited over the background.
 ///
 /// `Native` blends in the stored sRGB space (fast, matches Foot's default).
-/// `Linear` blends in linear light (gamma-correct, but thin text looks
-/// lighter). `LinearCorrected` blends in linear light but remaps the coverage
-/// so the result keeps the perceived weight of `Native` while avoiding the
-/// dark colour fringing of `Native` on coloured text - this is what Kitty and
-/// Ghostty default to. Subpixel (LCD) glyphs always composite in `Native`.
+/// `Linear` blends in linear light, as Kitty has on Linux since 0.28, which
+/// brightens light-on-dark text and thins dark-on-light text. `LinearCorrected`
+/// blends in linear light but remaps coverage to keep the perceived weight of
+/// `Native` without its colour fringing, as Ghostty does on Linux. Subpixel
+/// (LCD) glyphs always composite in `Native`. Unset follows [`RenderStyle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AlphaBlending {
@@ -278,6 +278,19 @@ pub enum SelectionMode {
   #[default]
   Highlight,
   Invert,
+}
+
+/// Whose text rendering beer follows. `Foot` rounds the ascender and descender
+/// outward separately, blends `linear-corrected`, and draws box, block, braille
+/// and powerline glyphs from its own geometry. `Kitty` rounds the ascender and
+/// line height up once each, blends `linear`, and draws those glyphs, sized
+/// `OSC 66` text included, with kitty's supersampled renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RenderStyle {
+  #[default]
+  Foot,
+  Kitty,
 }
 
 /// `[colors]`: foreground/background, the 16 base palette entries, and accents.
@@ -308,9 +321,9 @@ pub struct Colors {
   pub alpha:                    Option<f32>,
   /// Render bold text with the bright palette variant.
   pub bold_as_bright:           Option<bool>,
-  /// How glyph coverage is composited over the background.
-  #[serde(default)]
-  pub alpha_blending:           AlphaBlending,
+  /// How glyph coverage is composited over the background. Unset follows
+  /// `[main] render-style`.
+  pub alpha_blending:           Option<AlphaBlending>,
 }
 
 /// A font size in logical pixels, kept in 1/1000 px so it can key a renderer
@@ -444,8 +457,9 @@ pub struct Main {
   pub font_variations:    Vec<String>,
   /// Contextual shaping and ligatures. When off, cells render in isolation.
   pub ligatures:          bool,
-  /// Font size in logical pixels. Fractions are allowed, and the size on the
-  /// output rounds to whole pixels.
+  /// Font size in logical pixels. The `kitty` render style keeps fractions, so
+  /// `14.67` matches 11pt at 96 dpi. The `foot` style rounds the size on the
+  /// output to whole pixels.
   pub font_size:          FontSize,
   /// Outline grid-fitting strength, following fontconfig when unset.
   pub hinting:            Option<Hinting>,
@@ -461,6 +475,8 @@ pub struct Main {
   pub glyph_overflow:     GlyphOverflow,
   /// Subpixel (LCD) antialiasing order; `None` keeps grayscale coverage.
   pub subpixel:           Subpixel,
+  /// Whether blending, cell height and box drawing follow Foot or Kitty.
+  pub render_style:       RenderStyle,
   /// `TERM` value exported to the child shell.
   pub term:               String,
   /// Application identifier used for window grouping, icons, and rules.
@@ -510,6 +526,7 @@ impl Default for Main {
       thicken:            false,
       glyph_overflow:     GlyphOverflow::default(),
       subpixel:           Subpixel::None,
+      render_style:       RenderStyle::Foot,
       term:               "beer".to_string(),
       app_id:             "dev.notashelf.beer".to_string(),
       title:              "beer".to_string(),
@@ -576,6 +593,17 @@ pub struct Security {
 }
 
 impl Config {
+  /// The configured blending, or the render style's when unset.
+  pub fn alpha_blending(&self) -> AlphaBlending {
+    self
+      .colors
+      .alpha_blending
+      .unwrap_or(match self.main.render_style {
+        RenderStyle::Foot => AlphaBlending::LinearCorrected,
+        RenderStyle::Kitty => AlphaBlending::Linear,
+      })
+  }
+
   /// Load configuration from `paths`, merging later files over earlier ones.
   /// An empty list discovers `beer.toml` and its `beer.d` drop-ins in every
   /// config directory, the user's last.

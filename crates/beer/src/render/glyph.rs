@@ -178,3 +178,167 @@ pub(super) fn blit_glyph(
     GlyphData::Color(_) => {},
   }
 }
+
+/// Kitty's coverage canvas for one cell group, `width` by `height` pixels with
+/// the baseline `baseline` rows down.
+#[derive(Debug, Default)]
+pub(super) struct Sprite {
+  pub mask:   Vec<u8>,
+  pub width:  usize,
+  height:     usize,
+  baseline:   i32,
+  cell_width: usize,
+}
+
+/// Where kitty puts a glyph's coverage in its sprite, `cols` by `rows` pixels
+/// from column `start` of the glyph, landing at `(dest_x, dest_y)`.
+struct Region {
+  start:  usize,
+  cols:   usize,
+  rows:   usize,
+  dest_x: usize,
+  dest_y: usize,
+}
+
+impl Sprite {
+  /// Size the sprite for `cells` cells, leaving its coverage to
+  /// [`Self::clear`].
+  pub const fn reset(&mut self, m: CellMetrics, cells: u32) {
+    self.cell_width = m.width as usize;
+    self.width = self.cell_width * cells as usize;
+    self.height = m.height as usize;
+    self.baseline = m.ascent.cast_signed();
+  }
+
+  pub fn clear(&mut self) {
+    self.mask.clear();
+    self.mask.resize(self.width * self.height, 0);
+  }
+
+  /// Where the `glyph_num`th glyph of the group lands with its pen at `x` and
+  /// its baseline raised by `rise`, as kitty's `render_bitmap` and
+  /// `place_bitmap_in_canvas` decide. An italic glyph that overhangs the
+  /// sprite by under half a cell sheds blank right columns, then left ones. A
+  /// glyph overflowing the right edge moves left to fit, and ink above the
+  /// top moves the glyph down.
+  #[expect(
+    clippy::cast_sign_loss,
+    reason = "both offsets are checked to be non-negative first"
+  )]
+  fn region(
+    &self,
+    glyph: &Glyph,
+    mask: &[u8],
+    (x, rise): (i32, i32),
+    glyph_num: usize,
+    italic: bool,
+  ) -> Option<Region> {
+    let stride = glyph.width as usize;
+    let rows = glyph.height as usize;
+    let (mut start, mut width) = (0, stride);
+    if width > self.width && italic && width - self.width < self.cell_width / 2
+    {
+      let mut extra = width - self.width;
+      let inked =
+        |col: usize| (0..rows).any(|row| mask[row * stride + col] > 200);
+      while extra > 0 && width > 0 && !inked(width - 1) {
+        width -= 1;
+        extra -= 1;
+      }
+      start = extra;
+      width -= extra;
+    }
+    let end = start + width;
+    let xoff = x + glyph.left;
+    let mut dest_x = 0;
+    if xoff < 0 {
+      start += xoff.unsigned_abs() as usize;
+    } else {
+      dest_x = xoff as usize;
+    }
+    if glyph_num < 4 && dest_x > 0 && dest_x + width > self.width {
+      let extra = dest_x + width - self.width;
+      dest_x = dest_x.saturating_sub(extra);
+    }
+    let yoff = rise + glyph.top;
+    let dest_y = if yoff > self.baseline {
+      0
+    } else {
+      (self.baseline - yoff) as usize
+    };
+    let cols = end
+      .saturating_sub(start)
+      .min(self.width.saturating_sub(dest_x));
+    let rows = rows.min(self.height.saturating_sub(dest_y));
+    (cols > 0 && rows > 0).then_some(Region {
+      start,
+      cols,
+      rows,
+      dest_x,
+      dest_y,
+    })
+  }
+
+  /// Composite a glyph into the sprite, keeping the higher coverage where
+  /// glyphs overlap.
+  pub fn place(
+    &mut self,
+    glyph: &Glyph,
+    pen: (i32, i32),
+    glyph_num: usize,
+    italic: bool,
+  ) {
+    let GlyphData::Mask(mask) = &glyph.data else {
+      return;
+    };
+    let Some(at) = self.region(glyph, mask, pen, glyph_num, italic) else {
+      return;
+    };
+    let stride = glyph.width as usize;
+    for row in 0..at.rows {
+      let src = &mask[row * stride + at.start..][..at.cols];
+      let dest =
+        &mut self.mask[(at.dest_y + row) * self.width + at.dest_x..][..at.cols];
+      for (out, &coverage) in dest.iter_mut().zip(src) {
+        *out = (*out).max(coverage);
+      }
+    }
+  }
+
+  /// Draw a lone glyph's sprite straight onto `canvas` at `origin`, which
+  /// matches compositing it into a blank sprite first.
+  #[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "sprite offsets are bounded by the cell size"
+  )]
+  pub fn blit(
+    &self,
+    canvas: &mut Canvas,
+    glyph: &Glyph,
+    pen: (i32, i32),
+    italic: bool,
+    origin: (i32, i32),
+    ink: impl Fn(i32) -> Rgb,
+  ) {
+    let GlyphData::Mask(mask) = &glyph.data else {
+      return;
+    };
+    let Some(at) = self.region(glyph, mask, pen, 0, italic) else {
+      return;
+    };
+    let stride = glyph.width as usize;
+    let left = origin.0 + at.dest_x as i32;
+    for row in 0..at.rows {
+      let y = origin.1 + (at.dest_y + row) as i32;
+      let src = &mask[row * stride + at.start..][..at.cols];
+      for (px, &coverage) in (left..).zip(src) {
+        match coverage {
+          0 => {},
+          255 => canvas.put(px, y, ink(px)),
+          _ => canvas.blend(px, y, ink(px), coverage),
+        }
+      }
+    }
+  }
+}

@@ -24,7 +24,7 @@ use beer_window::{ImeEdit, Modifiers, PointerButton, WindowCtx, WindowId};
 
 use crate::{
   bindings::Bindings,
-  config::{Config, FontSize, Main},
+  config::{Config, FontSize, Main, RenderStyle},
   font::{CellMetrics, FontOptions, Fonts},
   grid::{Cell, CursorShape, Flags, Grid, UrlHit},
   ipc,
@@ -452,11 +452,15 @@ fn phys_adj(v: i32, scale120: u32) -> i32 {
 }
 
 /// Build [`FontOptions`] from configuration for a font size of `px` physical
-/// pixels at `scale120`, rounded to whole pixels. Metric adjustments scale with
-/// the output so they keep their logical size across fractional-scale outputs.
+/// pixels at `scale120`, rounded to whole pixels for the Foot render style.
+/// Metric adjustments scale with the output so they keep their logical size
+/// across fractional-scale outputs.
 fn font_options(main: &Main, px: f64, scale120: u32) -> FontOptions<'_> {
-  let px = px.round().max(1.0);
-  let mut options = FontOptions::new(&main.font, px, main.subpixel);
+  let size = match main.render_style {
+    RenderStyle::Foot => px.round().max(1.0),
+    RenderStyle::Kitty => px.max(1.0),
+  };
+  let mut options = FontOptions::new(&main.font, size, main.subpixel);
   options.bold_family = main.font_bold.as_deref();
   options.italic_family = main.font_italic.as_deref();
   options.bold_italic_family = main.font_bold_italic.as_deref();
@@ -470,6 +474,8 @@ fn font_options(main: &Main, px: f64, scale120: u32) -> FontOptions<'_> {
   options.adjust_baseline = phys_adj(main.adjust_baseline, scale120);
   options.thicken = main.thicken;
   options.overflow = main.glyph_overflow;
+  options.render_style = main.render_style;
+  options.dpi = 96.0 * f64::from(scale120) / 120.0;
   options
 }
 
@@ -902,7 +908,9 @@ impl App {
     let fonts = Fonts::new(&font_options(&config.main, px, key.scale120))
       .context("load font")?;
     let mut renderer = Renderer::new(fonts);
-    renderer.set_alpha_blending(config.colors.alpha_blending);
+    renderer.set_alpha_blending(config.alpha_blending());
+    renderer.set_render_style(config.main.render_style);
+    renderer.set_line_scale(key.font_size.px() / config.main.font_size.px());
     Ok(renderer)
   }
 

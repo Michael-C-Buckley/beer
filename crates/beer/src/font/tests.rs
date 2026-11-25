@@ -301,8 +301,14 @@ fn styled_faces_keep_their_own_natural_width() {
     italic: false,
   };
   let idx = f.styled_face(bold).expect("bold resolves");
-  let own = cell_metrics(&f.faces[idx].face, "monospace", false, f.hinting)
-    .expect("bold has metrics");
+  let own = cell_metrics(
+    &f.faces[idx].face,
+    "monospace",
+    false,
+    f.hinting,
+    f.render_style,
+  )
+  .expect("bold has metrics");
   assert_eq!(f.natural_width[1], own.width.max(f.metrics.width));
   f.natural_width[1] += 5;
   let natural = |f: &Fonts, idx| f.span(idx, 1).and_then(|s| s.natural);

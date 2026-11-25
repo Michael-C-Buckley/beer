@@ -4,21 +4,28 @@
 //! glyph can overflow its cell without being overwritten by the neighbouring
 //! cell's background.
 
-use std::{iter, mem, num::NonZeroU16};
+use std::{
+  iter,
+  mem,
+  num::{NonZeroU16, NonZeroUsize},
+  ops::Range,
+};
 
 use beer_protocols::{
   graphics::PLACEHOLDER,
   text_size::{HAlign, VAlign},
 };
+use lru::LruCache;
 
 use crate::{
-  config::{AlphaBlending, GlyphOverflow, Subpixel},
-  font::{CellMetrics, Fonts, Style},
+  config::{AlphaBlending, GlyphOverflow, RenderStyle, Subpixel},
+  font::{CellMetrics, Fonts, GlyphData, Style},
   graphics::Graphics,
-  grid::{Cell, CursorShape, Flags, Grid},
+  grid::{Cell, CursorShape, Flags, Grid, Sized},
   theme::{Plane, Rgb, Theme},
 };
 
+mod boxdraw;
 mod canvas;
 mod decorations;
 mod geometry;
@@ -26,10 +33,11 @@ mod glyph;
 mod images;
 mod tab_bar;
 
+use boxdraw::{is_box_char, render_box_char, scaled_cell};
 use canvas::Canvas;
 use decorations::draw_decorations;
 use geometry::{draw_braille, draw_geometric, is_braille, is_geometric};
-use glyph::{blit_glyph, blit_glyph_clipped};
+use glyph::{Sprite, blit_glyph, blit_glyph_clipped};
 use images::{draw_image_cells, draw_placeholders};
 pub use tab_bar::{BarLayout, TabLabel};
 /// Per-frame constants shared by every row: the colour scheme, focus, and the
@@ -99,6 +107,17 @@ impl ShapePlan {
     self.states.clear();
     self.text.clear();
     self.offsets.clear();
+  }
+
+  /// How many cells after `col` a ligature drawn there absorbs.
+  fn covered_after(&self, col: usize) -> u32 {
+    let run = self
+      .states
+      .iter()
+      .skip(col + 1)
+      .take_while(|&&state| state == CellState::Covered)
+      .count();
+    u32::try_from(run).unwrap_or(u32::MAX)
   }
 }
 
@@ -191,7 +210,12 @@ fn wide_lead(cells: &[Cell], x: usize) -> bool {
 
 /// Whether a cell takes part in run shaping. Cells drawn by
 /// another path or whose text is currently invisible are excluded.
-fn shapeable(cell: &Cell, blink_on: bool, rapid_on: bool) -> bool {
+fn shapeable(
+  cell: &Cell,
+  blink_on: bool,
+  rapid_on: bool,
+  render_style: RenderStyle,
+) -> bool {
   if cell.flags.contains(Flags::WIDE_CONT) || cell.sized.is_some() {
     return false;
   }
@@ -203,7 +227,16 @@ fn shapeable(cell: &Cell, blink_on: bool, rapid_on: bool) -> bool {
   {
     return false;
   }
-  !is_braille(cell.c) && !is_geometric(cell.c)
+  !drawn_geometrically(render_style, cell.c)
+}
+
+/// Whether `glyph` is drawn from geometry by `render_style` instead of the
+/// font.
+fn drawn_geometrically(render_style: RenderStyle, glyph: char) -> bool {
+  match render_style {
+    RenderStyle::Foot => is_braille(glyph) || is_geometric(glyph),
+    RenderStyle::Kitty => is_box_char(glyph),
+  }
 }
 
 const fn blink_hidden(cell: &Cell, blink_on: bool, rapid_on: bool) -> bool {
@@ -236,23 +269,43 @@ fn overflow_room(
   }
 }
 
+/// Upper bound on cached box-drawing masks. Each is one cell of coverage, and
+/// a screen rarely shows more than a few dozen distinct ones.
+const BOX_CACHE_CAP: NonZeroUsize = match NonZeroUsize::new(1024) {
+  Some(cap) => cap,
+  None => NonZeroUsize::MIN,
+};
+
+/// Keyed by code point, cell size and the bits of the line scale.
+type BoxMasks = LruCache<(char, u32, u32, u64), Option<Box<[u8]>>>;
+
 #[derive(Debug)]
 pub struct Renderer {
-  fonts: Fonts,
+  fonts:      Fonts,
   /// The grid's physical-pixel origin. Renderers are shared by every window at
   /// one scale, so the painting window sets its own before it draws.
-  pad:   (i32, i32),
+  pad:        (i32, i32),
   /// The horizontal band `(x, width)` that row repaints clear, which stops
   /// short of a tab bar on the left or right edge.
-  band:  (i32, u32),
+  band:       (i32, u32),
   /// Configured coverage compositing mode (downgraded to `Native` per frame
   /// when the background is translucent).
-  blend: AlphaBlending,
+  blend:      AlphaBlending,
   /// Reused shaping-plan buffers; see [`Renderer::plan_shaping`].
-  plan:  ShapePlan,
+  plan:       ShapePlan,
   /// Reused per-cell background colours of the row being painted; see
   /// [`Renderer::render_row`].
-  bgs:   Vec<Rgb>,
+  bgs:        Vec<Rgb>,
+  /// Whose geometry draws box, block, braille and powerline glyphs.
+  style:      RenderStyle,
+  /// Box-drawing line thickness multiplier, the current font size over the
+  /// configured one, so lines grow with zoom as kitty's do.
+  line_scale: f64,
+  /// Box-drawing coverage masks by code point and cell size, `None` for code
+  /// points left to the font.
+  boxes:      BoxMasks,
+  /// Scratch canvas for kitty's per-cell glyph sprites.
+  sprite:     Sprite,
 }
 
 #[expect(
@@ -272,6 +325,10 @@ impl Renderer {
       blend: AlphaBlending::default(),
       plan: ShapePlan::default(),
       bgs: Vec::new(),
+      style: RenderStyle::default(),
+      line_scale: 1.0,
+      boxes: LruCache::new(BOX_CACHE_CAP),
+      sprite: Sprite::default(),
     }
   }
 
@@ -286,6 +343,262 @@ impl Renderer {
 
   pub const fn set_alpha_blending(&mut self, blend: AlphaBlending) {
     self.blend = blend;
+  }
+
+  pub const fn set_render_style(&mut self, style: RenderStyle) {
+    self.style = style;
+  }
+
+  pub const fn set_line_scale(&mut self, line_scale: f64) {
+    self.line_scale = line_scale;
+  }
+
+  /// The box-drawing mask for `glyph` in a `width`×`height` cell with line
+  /// thickness multiplied by `scale`, or `None` when the font must draw it.
+  fn box_mask(
+    &mut self,
+    glyph: char,
+    width: u32,
+    height: u32,
+    scale: f64,
+  ) -> Option<&[u8]> {
+    let dpi = self.fonts.dpi();
+    self
+      .boxes
+      .get_or_insert((glyph, width, height, scale.to_bits()), || {
+        render_box_char(glyph, width, height, (dpi, dpi), scale)
+          .map(Vec::into_boxed_slice)
+      })
+      .as_deref()
+  }
+
+  /// Whether `glyph` skips cluster shaping because geometry draws it.
+  fn cluster_drawn(&self, glyph: char) -> bool {
+    match self.style {
+      RenderStyle::Foot => is_braille(glyph),
+      RenderStyle::Kitty => is_box_char(glyph),
+    }
+  }
+
+  /// Draw `glyph` from the render style's geometry, or return false when the
+  /// font must draw it.
+  fn draw_box_char(
+    &mut self,
+    canvas: &mut Canvas,
+    glyph: char,
+    origin: (i32, i32),
+    metrics: CellMetrics,
+    color: Rgb,
+  ) -> bool {
+    let (left, top) = origin;
+    match self.style {
+      // Drawn directly so the dots are crisp and fill the cell, the way tools
+      // like btop expect, rather than however the fallback font happens to
+      // size its braille glyphs.
+      RenderStyle::Foot if is_braille(glyph) => {
+        draw_braille(canvas, glyph, left, top, metrics, color);
+        true
+      },
+      RenderStyle::Foot => {
+        is_geometric(glyph)
+          && draw_geometric(canvas, glyph, left, top, metrics, color)
+      },
+      RenderStyle::Kitty => {
+        let line_scale = self.line_scale;
+        let Some(mask) =
+          self.box_mask(glyph, metrics.width, metrics.height, line_scale)
+        else {
+          return false;
+        };
+        let clip = MaskClip {
+          cols: left..left.saturating_add(metrics.width.cast_signed()),
+          rows: top..top.saturating_add(metrics.height.cast_signed()),
+        };
+        blit_mask(canvas, mask, metrics.width, origin, &clip, &|_| color);
+        true
+      },
+    }
+  }
+
+  /// How many of the spaces after `cells[0]` kitty spreads its symbol over,
+  /// up to four, as many as the symbol's ink needs.
+  fn kitty_spaces(&mut self, cells: &[Cell], style: Style) -> usize {
+    const MAX_SPACES: usize = 4;
+    let spaces = cells[1..]
+      .iter()
+      .take_while(|cell| {
+        matches!(cell.c, ' ' | '\u{2002}') && cell.combining.is_none()
+      })
+      .take(MAX_SPACES)
+      .count();
+    if spaces == 0 || cells[0].combining.is_some() || wide_lead(cells, 0) {
+      return 0;
+    }
+    let spread = self.fonts.kitty_spread(cells[0].c, style).unwrap_or(1);
+    spaces.min(usize::try_from(spread).unwrap_or(1) - 1)
+  }
+
+  /// Draw the lone character of `cells[0]` the way kitty does, spread over
+  /// the spaces after it when [`Self::kitty_spaces`] says so.
+  fn draw_kitty_cell(
+    &mut self,
+    canvas: &mut Canvas,
+    cells: &[Cell],
+    style: Style,
+    span: u32,
+    origin: (i32, i32),
+    ink: &impl Fn(i32) -> Rgb,
+  ) -> bool {
+    let Ok((face, gid, glyph_style)) = self.fonts.glyph_id(cells[0].c, style)
+    else {
+      return false;
+    };
+    let span = match self.kitty_spaces(cells, style) {
+      0 => span,
+      spaces => u32::try_from(spaces + 1).unwrap_or(span),
+    };
+    let glyphs = iter::once((gid, 0, 0));
+    self.draw_kitty_group(canvas, face, glyphs, glyph_style, span, origin, ink)
+  }
+
+  /// Draw a group of glyphs from `face_idx` the way kitty does, composited
+  /// into one sprite `cells` cells wide and clipped to it. Returns false,
+  /// drawing nothing, when a glyph is not a coverage mask.
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "renderer hot path keeps pixel parameters explicit"
+  )]
+  fn draw_kitty_group(
+    &mut self,
+    canvas: &mut Canvas,
+    face_idx: usize,
+    mut glyphs: impl ExactSizeIterator<Item = (u32, i32, i32)>,
+    style: Style,
+    cells: u32,
+    origin: (i32, i32),
+    ink: &impl Fn(i32) -> Rgb,
+  ) -> bool {
+    let m = self.fonts.metrics();
+    self.sprite.reset(m, cells);
+    if glyphs.len() == 1
+      && let Some((gid, x, rise)) = glyphs.next()
+    {
+      let Ok((glyph, rescaled)) =
+        self.fonts.kitty_glyph(face_idx, gid, style, cells)
+      else {
+        return true;
+      };
+      if matches!(glyph.data, GlyphData::Lcd(_) | GlyphData::Color(_)) {
+        return false;
+      }
+      let shift = if rescaled {
+        (-(x + glyph.left)).max(0)
+      } else {
+        0
+      };
+      let pen = (x + shift, rise);
+      self
+        .sprite
+        .blit(canvas, glyph, pen, style.italic, origin, ink);
+      return true;
+    }
+    self.sprite.clear();
+    let mut shift = 0;
+    for (num, (gid, x, rise)) in glyphs.enumerate() {
+      let Ok((glyph, rescaled)) =
+        self.fonts.kitty_glyph(face_idx, gid, style, cells)
+      else {
+        continue;
+      };
+      if matches!(glyph.data, GlyphData::Lcd(_) | GlyphData::Color(_)) {
+        return false;
+      }
+      if rescaled && x + shift + glyph.left < 0 {
+        shift = -(x + glyph.left);
+      }
+      self
+        .sprite
+        .place(glyph, (x + shift, rise), num, style.italic);
+    }
+    let width = u32::try_from(self.sprite.width).unwrap_or(u32::MAX);
+    let clip = MaskClip {
+      cols: origin.0..origin.0.saturating_add(width.cast_signed()),
+      rows: origin.1..origin.1.saturating_add(m.height.cast_signed()),
+    };
+    blit_mask(canvas, &self.sprite.mask, width, origin, &clip, ink);
+    true
+  }
+
+  /// Draw the row slice of an `OSC 66` block of box-drawing characters, as
+  /// kitty's `render_box_cell` does. The run's box glyphs render at the
+  /// scaled cell size side by side, shift by the horizontal alignment when
+  /// they fit a cell, sit at the vertical alignment, and clip to the block.
+  fn draw_sized_boxes(
+    &mut self,
+    canvas: &mut Canvas,
+    run: &[char],
+    sized: &Sized,
+    block: (i32, i32),
+    row_clip: (i32, i32),
+    ink: &impl Fn(i32) -> Rgb,
+  ) {
+    let size = sized.size;
+    let metrics = self.fonts.metrics();
+    let (scaled_width, scaled_height, frac) = scaled_cell(
+      metrics.width,
+      metrics.height,
+      size.scale,
+      size.numerator,
+      size.denominator,
+    );
+    let scale = f64::from(frac) * self.line_scale;
+    let block_width = i64::from(metrics.width * u32::from(sized.cols));
+    let block_height = metrics.height * u32::from(sized.rows);
+    let stride =
+      i64::from(scaled_width) * i64::try_from(run.len()).unwrap_or(0);
+    let subscale = size.has_fraction();
+    let shift = if subscale
+      && size.halign != HAlign::Left
+      && scaled_width <= metrics.width
+    {
+      let gap = block_width - stride;
+      let delta = if size.halign == HAlign::Center {
+        gap / 2
+      } else {
+        gap
+      };
+      delta.max(0)
+    } else {
+      0
+    };
+    let top = match size.valign {
+      _ if !subscale => 0,
+      VAlign::Top => 0,
+      VAlign::Bottom => block_height.saturating_sub(scaled_height),
+      VAlign::Middle => block_height.saturating_sub(scaled_height) / 2,
+    };
+    let narrow = |value: i64| i32::try_from(value).unwrap_or(i32::MAX);
+    let block_bottom = narrow(i64::from(block.1) + i64::from(block_height));
+    let clip = MaskClip {
+      cols: block.0..narrow(i64::from(block.0) + block_width),
+      rows: block.1.max(row_clip.0)..block_bottom.min(row_clip.1),
+    };
+    let mask_top = narrow(i64::from(block.1) + i64::from(top));
+    for (index, &glyph) in (0i64..).zip(run) {
+      let left = i64::from(block.0) + shift + index * i64::from(scaled_width);
+      if let Some(mask) =
+        self.box_mask(glyph, scaled_width, scaled_height, scale)
+      {
+        blit_mask(
+          canvas,
+          mask,
+          scaled_width,
+          (narrow(left), mask_top),
+          &clip,
+          ink,
+        );
+      }
+    }
   }
 
   /// The compositing mode to use this frame: the configured mode when the
@@ -503,12 +816,28 @@ impl Renderer {
       // None for braille (drawn directly) and for clusters the face does
       // not fully cover, both of which fall through to the legacy path.
       let shaped = match &cell.combining {
-        Some(marks) if !is_braille(cell.c) => {
+        Some(marks) if !self.cluster_drawn(cell.c) => {
           self.fonts.shape_cluster(cell.c, marks, style)
         },
         _ => None,
       };
-      if let Some(shaped) = shaped {
+      let span = if wide { 2 } else { 1 };
+      if let Some(shaped) = &shaped
+        && self.style == RenderStyle::Kitty
+        && self.draw_kitty_group(
+          &mut canvas,
+          shaped.face_idx,
+          shaped
+            .glyphs
+            .iter()
+            .map(|placed| (placed.gid, placed.x, placed.y)),
+          style,
+          span,
+          (origin_x, row_top),
+          &ink,
+        )
+      {
+      } else if let Some(shaped) = shaped {
         let sub = self.sub_mode(opaque_bg);
         // HarfBuzz placed any marks against the base's natural advance, so
         // narrowing the base would strand them.
@@ -535,13 +864,8 @@ impl Renderer {
             );
           }
         }
-      } else if is_braille(cell.c) {
-        // Drawn directly so the dots are crisp and fill the cell, the
-        // way tools like btop expect, rather than however the fallback
-        // font happens to size its braille glyphs.
-        draw_braille(&mut canvas, cell.c, origin_x, row_top, m, fg);
-      } else if is_geometric(cell.c)
-        && draw_geometric(&mut canvas, cell.c, origin_x, row_top, m, fg)
+      } else if drawn_geometrically(self.style, cell.c)
+        && self.draw_box_char(&mut canvas, cell.c, (origin_x, row_top), m, fg)
       {
         // Box drawing, block elements, and sextants are drawn geometrically so
         // they fill the cell exactly and tile seamlessly; fonts leave seams.
@@ -550,9 +874,10 @@ impl Renderer {
           CellState::Normal => {
             self.draw_plain_cell(
               &mut canvas,
-              cell,
+              &cells[x..],
               x,
               style,
+              span,
               &room_at,
               &ink,
               origin_x,
@@ -583,25 +908,38 @@ impl Renderer {
               {
                 glyph_i += 1;
               }
-              // A ligature keeps its natural width across the cells it
-              // covers.
-              let lone = glyph_i - first == 1
-                && plan.states.get(x + 1) != Some(&CellState::Covered);
-              let fit = lone.then_some(if wide { 2 } else { 1 });
-              let room = fit.map_or(1, |_| room_at(x));
-              self.blit_shaped(
-                &mut canvas,
-                &plan.glyphs[first..glyph_i],
-                run.face_idx,
-                run.style,
-                fit,
-                room,
-                m,
-                origin_x,
-                row_top,
-                &ink,
-                opaque_bg,
-              );
+              let glyphs = &plan.glyphs[first..glyph_i];
+              let kitty = self.style == RenderStyle::Kitty
+                && self.draw_kitty_group(
+                  &mut canvas,
+                  run.face_idx,
+                  glyphs.iter().map(|glyph| (glyph.gid, glyph.x, glyph.y)),
+                  run.style,
+                  span + plan.covered_after(x),
+                  (origin_x, row_top),
+                  &ink,
+                );
+              if !kitty {
+                // A ligature keeps its natural width across the cells it
+                // covers.
+                let lone = glyphs.len() == 1
+                  && plan.states.get(x + 1) != Some(&CellState::Covered);
+                let fit = lone.then_some(span);
+                let room = fit.map_or(1, |_| room_at(x));
+                self.blit_shaped(
+                  &mut canvas,
+                  glyphs,
+                  run.face_idx,
+                  run.style,
+                  fit,
+                  room,
+                  m,
+                  origin_x,
+                  row_top,
+                  &ink,
+                  opaque_bg,
+                );
+              }
             }
           },
           CellState::Covered => {},
@@ -839,11 +1177,16 @@ impl Renderer {
     fg_at: Option<&impl Fn(usize) -> Rgb>,
   ) {
     plan.states.resize(cols, CellState::Normal);
+    let render_style = self.style;
     let cols = cols.min(cells.len());
-    let eligible = |x| shapeable(&cells[x], blink_on, rapid_on);
+    let eligible = |renderer: &mut Self, x: usize| {
+      shapeable(&cells[x], blink_on, rapid_on, render_style)
+        && (render_style == RenderStyle::Foot
+          || renderer.kitty_spaces(&cells[x..], cell_style(&cells[x])) == 0)
+    };
     let mut x = 0;
     while x < cols {
-      if !eligible(x) {
+      if !eligible(self, x) {
         x += 1;
         continue;
       }
@@ -852,7 +1195,7 @@ impl Renderer {
       let start = x;
       x += 1;
       while x < cols
-        && eligible(x)
+        && eligible(self, x)
         && cell_style(&cells[x]) == style
         && fg_at.is_none_or(|at| Some(at(x)) == fg)
       {
@@ -978,8 +1321,8 @@ impl Renderer {
     }
   }
 
-  /// Draw a cell left to the per-cell font path: its glyph, with any
-  /// combining marks stacked over it.
+  /// Draw `cells[0]`, a cell left to the per-cell font path: its glyph, with
+  /// any combining marks stacked over it.
   #[expect(
     clippy::too_many_arguments,
     reason = "renderer hot path keeps pixel parameters explicit"
@@ -987,16 +1330,28 @@ impl Renderer {
   fn draw_plain_cell(
     &mut self,
     canvas: &mut Canvas,
-    cell: &Cell,
+    cells: &[Cell],
     x: usize,
     style: Style,
+    span: u32,
     room: &impl Fn(usize) -> u32,
     ink: &impl Fn(i32) -> Rgb,
     origin_x: i32,
     row_top: i32,
     opaque: bool,
   ) {
-    if cell.c != ' ' {
+    let cell = &cells[0];
+    let drawn = cell.c == ' '
+      || (self.style == RenderStyle::Kitty
+        && self.draw_kitty_cell(
+          canvas,
+          cells,
+          style,
+          span,
+          (origin_x, row_top),
+          ink,
+        ));
+    if !drawn {
       self.draw_glyph_within(
         canvas,
         cell.c,
@@ -1082,6 +1437,14 @@ impl Renderer {
       .run
       .as_deref()
       .map_or_else(|| vec![lead.c], |text| text.chars().collect());
+    if self.style == RenderStyle::Kitty
+      && !run.is_empty()
+      && run.iter().all(|&glyph| is_box_char(glyph))
+    {
+      let block = (block_left_x, block_top);
+      self.draw_sized_boxes(canvas, &run, s, block, clip, &ink);
+      return;
+    }
     let render_w = advance * run.len() as i32;
 
     // A fractional scale renders into an area smaller than the block, placed
@@ -1114,6 +1477,41 @@ impl Renderer {
         );
       }
       pen_x += advance;
+    }
+  }
+}
+
+struct MaskClip {
+  cols: Range<i32>,
+  rows: Range<i32>,
+}
+
+/// Composite a `mask_width`-wide coverage mask with its top left at `origin`,
+/// keeping only pixels inside `clip`.
+fn blit_mask(
+  canvas: &mut Canvas,
+  mask: &[u8],
+  mask_width: u32,
+  origin: (i32, i32),
+  clip: &MaskClip,
+  ink: &impl Fn(i32) -> Rgb,
+) {
+  let Ok(width) = usize::try_from(mask_width) else {
+    return;
+  };
+  for (row_y, line) in (origin.1..).zip(mask.chunks(width)) {
+    if !clip.rows.contains(&row_y) {
+      continue;
+    }
+    for (col_x, &coverage) in (origin.0..).zip(line) {
+      if !clip.cols.contains(&col_x) {
+        continue;
+      }
+      match coverage {
+        0 => {},
+        255 => canvas.put(col_x, row_y, ink(col_x)),
+        _ => canvas.blend(col_x, row_y, ink(col_x), coverage),
+      }
     }
   }
 }
