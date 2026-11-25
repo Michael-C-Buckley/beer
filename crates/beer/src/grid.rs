@@ -883,9 +883,11 @@ impl Grid {
     let (x, y) = (self.cursor.x, self.cursor.y);
     // Overwriting any cell of a text-sizing block dissolves the whole block,
     // so no orphaned continuation cells are left for the renderer to draw.
-    self.clear_sized_at(x, y);
-    if width == 2 && x + 1 < self.cols {
-      self.clear_sized_at(x + 1, y);
+    if self.has_sized_runs {
+      self.clear_sized_at(x, y);
+      if width == 2 && x + 1 < self.cols {
+        self.clear_sized_at(x + 1, y);
+      }
     }
     let mut flags = self.pen.flags;
     flags.remove(Flags::WIDE_CONT);
