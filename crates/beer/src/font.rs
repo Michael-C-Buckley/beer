@@ -433,14 +433,14 @@ impl Fonts {
     cells: u32,
   ) -> Result<&Glyph, FontError> {
     let key = (c, style.index(), cells);
-    if self.cache.get(&key).is_none() {
+    if !self.cache.contains(&key) {
       let lcd = self.subpixel != Subpixel::None;
       let idx = self.face_for(c, style)?;
       let face = &self.faces[idx].face;
       // Synthesize bold/italic only when the resolved face lacks the real
       // variant (most monospace families ship both).
       let (synth_bold, synth_italic) = synth_flags(face, style);
-      let bold = self.embolden(synth_bold);
+      let bold = embolden(synth_bold, self.thicken);
       let span = self.span(idx, cells);
       let glyph =
         rasterize(face, c, bold, synth_italic, lcd, self.hinting, span)?;
@@ -485,36 +485,17 @@ impl Fonts {
   ) -> Result<&Glyph, FontError> {
     let span = cells.and_then(|n| self.span(face_idx, n));
     let key = (gid, face_idx, style.index(), span.map(|s| s.width));
-    if self.gcache.get(&key).is_none() {
-      let lcd = self.subpixel != Subpixel::None;
-      let face = &self.faces[face_idx].face;
+    let face = &self.faces[face_idx].face;
+    let lcd = self.subpixel != Subpixel::None;
+    let (hinting, thicken) = (self.hinting, self.thicken);
+    let height = self.metrics.height;
+    self.gcache.try_get_or_insert(key, || {
       let (synth_bold, synth_italic) = synth_flags(face, style);
-      let bold = self.embolden(synth_bold);
-      let glyph = rasterize_index(
-        face,
-        gid,
-        bold,
-        synth_italic,
-        lcd,
-        self.hinting,
-        span,
-      )?;
-      let glyph = scale_color(glyph, self.metrics.height);
-      self.gcache.put(key, glyph);
-    }
-    self.gcache.get(&key).ok_or(FontError::CacheInvariant)
-  }
-
-  const fn embolden(&self, synth_bold: bool) -> Embolden {
-    if synth_bold && self.thicken {
-      Embolden::OutlineSmear
-    } else if synth_bold {
-      Embolden::Outline
-    } else if self.thicken {
-      Embolden::Smear
-    } else {
-      Embolden::None
-    }
+      let bold = embolden(synth_bold, thicken);
+      let glyph =
+        rasterize_index(face, gid, bold, synth_italic, lcd, hinting, span)?;
+      Ok(scale_color(glyph, height))
+    })
   }
 
   /// The cells a glyph from `face_idx` is fitted into. The configured faces
@@ -842,6 +823,18 @@ fn map_font(path: &Path) -> Option<memmap2::Mmap> {
   // SAFETY: font files are replaced on update, not rewritten in place, so the
   // mapping stays valid. FreeType maps them the same way.
   unsafe { memmap2::Mmap::map(&file) }.ok()
+}
+
+const fn embolden(synth_bold: bool, thicken: bool) -> Embolden {
+  if synth_bold && thicken {
+    Embolden::OutlineSmear
+  } else if synth_bold {
+    Embolden::Outline
+  } else if thicken {
+    Embolden::Smear
+  } else {
+    Embolden::None
+  }
 }
 
 #[cfg(test)] mod tests;
