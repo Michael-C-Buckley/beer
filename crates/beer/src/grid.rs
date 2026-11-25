@@ -19,7 +19,7 @@ use std::{
 use beer_protocols::graphics::{PLACEHOLDER, diacritic_value};
 pub use links::UrlHit;
 use search::SearchState;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Maximum scrollback lines retained for the main screen.
@@ -970,7 +970,14 @@ impl Grid {
     cluster.clear();
     cluster.push(cell.c);
     cluster.push_str(marks);
+    let joint = cluster.len();
     cluster.push(next);
+    if marks.is_empty() {
+      let mut cursor = GraphemeCursor::new(joint, cluster.len(), true);
+      if let Ok(boundary) = cursor.is_boundary(cluster, 0) {
+        return !boundary;
+      }
+    }
     cluster.graphemes(true).nth(1).is_none()
   }
 
