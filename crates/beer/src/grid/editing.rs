@@ -1,8 +1,6 @@
 //! Cursor editing, scrolling, and rectangular operations.
 
-use std::mem;
-
-use super::{Cell, Flags, Grid, Line, Rect, Underline};
+use super::{Cell, Flags, Grid, Rect, Underline};
 
 impl Grid {
   pub(super) fn shift_right(&mut self, n: usize) {
@@ -258,9 +256,8 @@ impl Grid {
       // Swap in blank rows; the rotate below moves them to the bottom.
       let blank = self.pen_blank();
       for y in 0..n {
-        let line =
-          mem::replace(&mut self.lines[y], Line::filled(self.cols, &blank));
-        self.scrollback.push_back(line.trimmed());
+        let line = self.lines[y].retire(&blank);
+        self.scrollback.push_back(line);
       }
       let mut evicted = 0;
       while self.scrollback.len() > self.scrollback_cap {

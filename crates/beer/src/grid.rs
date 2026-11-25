@@ -12,6 +12,7 @@ mod viewport;
 use std::{
   collections::VecDeque,
   iter,
+  mem,
   num::{NonZeroU16, NonZeroU32},
 };
 
@@ -335,6 +336,50 @@ impl Line {
       self.cells.shrink_to_fit();
     }
     self
+  }
+
+  /// Move this row into scrollback as [`Line::trimmed`] would, leaving a row of
+  /// `blank` copies behind. A hard-broken row's buffer stays on screen and
+  /// only its content is copied out.
+  fn retire(&mut self, blank: &Cell) -> Self {
+    let prompt = self.prompt.take();
+    if self.wrapped {
+      self.wrapped = false;
+      let cols = self.cells.len();
+      let cells =
+        mem::replace(&mut self.cells, Self::filled(cols, blank).cells);
+      return Self {
+        cells,
+        wrapped: true,
+        prompt,
+      };
+    }
+    let (padding_len, printed_space) = self
+      .cells
+      .iter()
+      .rev()
+      .take_while(|cell| cell.is_default_padding())
+      .fold((0, false), |(count, printed), cell| {
+        (count + 1, printed || cell.flags.0 != 0)
+      });
+    let len = self.cells.len() - padding_len;
+    let (content, padding) = self.cells.split_at_mut(len);
+    let cells = content
+      .iter_mut()
+      .map(|cell| mem::replace(cell, blank.plain_copy()))
+      .collect();
+    // Padding without a printed space is `Cell::default()`, so a default
+    // blank can leave it in place.
+    if printed_space || *blank != Cell::default() {
+      for cell in padding {
+        cell.reset(blank);
+      }
+    }
+    Self {
+      cells,
+      wrapped: false,
+      prompt,
+    }
   }
 }
 
