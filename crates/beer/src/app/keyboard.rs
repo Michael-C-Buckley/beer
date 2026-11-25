@@ -291,11 +291,11 @@ impl App {
       },
       Action::SearchStart => self.toggle_search(idx),
       Action::FontIncrease => {
-        let size = self.windows[idx].font_size.saturating_add(1);
+        let size = self.windows[idx].font_size.saturating_add_px(1);
         self.change_font_size(ctx, idx, size);
       },
       Action::FontDecrease => {
-        let size = self.windows[idx].font_size.saturating_sub(1);
+        let size = self.windows[idx].font_size.saturating_sub_px(1);
         self.change_font_size(ctx, idx, size);
       },
       Action::FontReset => {

@@ -313,6 +313,53 @@ pub struct Colors {
   pub alpha_blending:           AlphaBlending,
 }
 
+/// A font size in logical pixels, kept in 1/1000 px so it can key a renderer
+/// cache. Finer steps than `FreeType`'s 1/64 keep a scaled point size such as
+/// 11pt at 120 dpi on the same 26.6 value kitty computes.
+#[derive(
+  Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize,
+)]
+#[serde(try_from = "f64")]
+pub struct FontSize(u32);
+
+impl FontSize {
+  /// The sizes zoom stays between.
+  pub const ZOOM_MIN: Self = Self(6 * Self::UNIT);
+  pub const ZOOM_MAX: Self = Self(200 * Self::UNIT);
+  const UNIT: u32 = 1000;
+
+  pub fn px(self) -> f64 {
+    f64::from(self.0) / f64::from(Self::UNIT)
+  }
+
+  #[must_use]
+  pub const fn saturating_add_px(self, px: u32) -> Self {
+    Self(self.0.saturating_add(px.saturating_mul(Self::UNIT)))
+  }
+
+  #[must_use]
+  pub const fn saturating_sub_px(self, px: u32) -> Self {
+    Self(self.0.saturating_sub(px.saturating_mul(Self::UNIT)))
+  }
+}
+
+impl TryFrom<f64> for FontSize {
+  type Error = &'static str;
+
+  #[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the size is checked to lie within 1 to 1000 pixels first"
+  )]
+  fn try_from(px: f64) -> Result<Self, Self::Error> {
+    if (1.0..=1000.0).contains(&px) {
+      Ok(Self((px * f64::from(Self::UNIT)).round() as u32))
+    } else {
+      Err("font-size must be between 1 and 1000 pixels")
+    }
+  }
+}
+
 /// Subpixel (LCD) antialiasing order. `None` renders grayscale coverage, which
 /// is the safe default: the physical subpixel order is a property of the panel,
 /// so the wrong choice produces colour fringing. `Rgb`/`Bgr` select horizontal
@@ -397,8 +444,9 @@ pub struct Main {
   pub font_variations:    Vec<String>,
   /// Contextual shaping and ligatures. When off, cells render in isolation.
   pub ligatures:          bool,
-  /// Font size in pixels.
-  pub font_size:          u32,
+  /// Font size in logical pixels. Fractions are allowed, and the size on the
+  /// output rounds to whole pixels.
+  pub font_size:          FontSize,
   /// Outline grid-fitting strength, following fontconfig when unset.
   pub hinting:            Option<Hinting>,
   /// Pixels added to each cell's advance width; negative tightens the grid.
@@ -454,7 +502,7 @@ impl Default for Main {
       font_features:      Vec::new(),
       font_variations:    Vec::new(),
       ligatures:          true,
-      font_size:          16,
+      font_size:          FontSize(16 * FontSize::UNIT),
       hinting:            None,
       adjust_cell_width:  0,
       adjust_cell_height: 0,
@@ -679,7 +727,7 @@ mod tests {
   fn defaults_are_sane() {
     let c = Config::default();
     assert_eq!(c.main.font, "monospace");
-    assert_eq!(c.main.font_size, 16);
+    assert_eq!(c.main.font_size, FontSize(16 * FontSize::UNIT));
     assert_eq!(c.scrollback.lines, 10_000);
     assert_eq!(c.tabs.position, TabPosition::Bottom);
     assert_eq!(c.tabs.style, TabStyle::Pill);
@@ -700,7 +748,7 @@ mod tests {
         "##;
     let c: Config = toml::from_str(toml).unwrap();
     assert_eq!(c.main.font, "JetBrains Mono");
-    assert_eq!(c.main.font_size, 14);
+    assert_eq!(c.main.font_size, FontSize(14 * FontSize::UNIT));
     // Unset keys keep defaults; unknown tables/keys are ignored.
     assert_eq!(c.main.term, "beer");
     assert_eq!(c.scrollback.lines, 10_000);
@@ -806,9 +854,9 @@ selection-foreground = "#abcdef""##,
     let drop_ins_only = Config::load(&default_paths(&config_dir));
     fs::remove_dir_all(&config_dir).unwrap();
 
-    assert_eq!(with_base.main.font_size, 24);
+    assert_eq!(with_base.main.font_size, FontSize(24 * FontSize::UNIT));
     assert_eq!(with_base.main.term, "base");
-    assert_eq!(drop_ins_only.main.font_size, 18);
+    assert_eq!(drop_ins_only.main.font_size, FontSize(18 * FontSize::UNIT));
   }
 
   #[test]
@@ -833,6 +881,6 @@ selection-foreground = "#abcdef""##,
       fs::remove_file(layer).unwrap();
     }
     assert_eq!(config.main.font, "JetBrains Mono");
-    assert_eq!(config.main.font_size, 20);
+    assert_eq!(config.main.font_size, FontSize(20 * FontSize::UNIT));
   }
 }

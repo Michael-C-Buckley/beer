@@ -250,7 +250,7 @@ pub(super) fn resolve_face(
   fontconfig: &Fontconfig,
   family: &str,
   style: Style,
-  size_px: u32,
+  size_px: f64,
   variations: &[(u32, f32)],
 ) -> Result<FaceEntry, FontError> {
   let font = fontconfig
@@ -279,13 +279,13 @@ pub(super) fn resolve_face(
 pub(super) fn fontconfig_hinting(
   fontconfig: &Fontconfig,
   family: &str,
-  size_px: u32,
+  size_px: f64,
 ) -> Option<Hinting> {
   let name = CString::new(family).ok()?;
   let mut pattern = Pattern::new(fontconfig).ok()?;
   pattern.add_string(FC_FAMILY, &name).ok()?;
   pattern
-    .add_integer(FC_PIXEL_SIZE, i32::try_from(size_px).ok()?)
+    .add_integer(FC_PIXEL_SIZE, i32::try_from(whole_px(size_px)).ok()?)
     .ok()?;
   let matched = pattern.font_match().ok()?;
   let mut enabled: fc_sys::FcBool = 1;
@@ -309,14 +309,35 @@ pub(super) fn fontconfig_hinting(
   }
 }
 
-/// Set a face to `size_px`. Scalable faces size directly; bitmap-strike faces
-/// (e.g. colour-emoji fonts) cannot, so select the nearest available strike and
-/// let the renderer scale its glyphs into the cell.
-pub(super) fn size_face(face: &Face, size_px: u32) -> Result<(), FontError> {
-  match face.set_pixel_sizes(0, size_px) {
+/// `px` in 26.6 fixed point.
+#[expect(
+  clippy::cast_possible_truncation,
+  reason = "font sizes are validated to at most 1000 pixels before scaling"
+)]
+pub(super) fn fixed_px(px: f64) -> i64 {
+  (px * 64.0).round() as i64
+}
+
+/// `px` rounded to whole pixels, for APIs that take an integer size.
+#[expect(
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  reason = "font sizes are validated positive and at most 1000 pixels"
+)]
+pub(super) const fn whole_px(px: f64) -> u32 {
+  px.round().max(1.0) as u32
+}
+
+/// Set a face to `size_px`. Scalable faces size directly, keeping a fractional
+/// size; bitmap-strike faces (e.g. colour-emoji fonts) cannot, so select the
+/// nearest available strike and let the renderer scale its glyphs into the
+/// cell.
+pub(super) fn size_face(face: &Face, size_px: f64) -> Result<(), FontError> {
+  let size = isize::try_from(fixed_px(size_px)).unwrap_or(isize::MAX);
+  match face.set_char_size(0, size, 72, 72) {
     Ok(()) => Ok(()),
     Err(_) if face.has_fixed_sizes() => {
-      face.select_size(nearest_strike(face, size_px))?;
+      face.select_size(nearest_strike(face, whole_px(size_px)))?;
       Ok(())
     },
     Err(err) => Err(err.into()),

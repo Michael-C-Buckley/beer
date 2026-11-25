@@ -29,8 +29,9 @@ channel).
 *font* = _string_
 	Primary font family, resolved via fontconfig. Default _monospace_.
 
-*font-size* = _integer_
-	Font size in pixels. Default _16_.
+*font-size* = _number_
+	Font size in pixels. Default _16_. Fractions are allowed, and the size on
+	the output rounds to whole pixels.
 
 *font-bold* = _string_, *font-italic* = _string_, *font-bold-italic* = _string_
 	Font families for the bold, italic, and bold-italic styles. Unset resolves

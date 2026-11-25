@@ -34,6 +34,7 @@ use raster::{
   adjust_metrics,
   cell_metrics,
   face_has_glyph,
+  fixed_px,
   fontconfig_hinting,
   is_join_control,
   parse_features,
@@ -45,6 +46,7 @@ use raster::{
   scale_color,
   size_face,
   synth_flags,
+  whole_px,
 };
 
 use crate::config::{GlyphOverflow, Hinting, Subpixel};
@@ -92,7 +94,7 @@ pub struct FontOptions<'a> {
   pub features:           &'a [String],
   /// Whether to shape runs (ligatures, contextual alternates).
   pub ligatures:          bool,
-  pub size_px:            u32,
+  pub size_px:            f64,
   /// Grid-fitting strength. `None` follows fontconfig for the primary family.
   pub hinting:            Option<Hinting>,
   /// Pixels added to the cell advance width, height, and baseline offset.
@@ -109,7 +111,7 @@ pub struct FontOptions<'a> {
 impl<'a> FontOptions<'a> {
   /// Options for `family` at `size_px` with `subpixel` order and every other
   /// knob left at its default.
-  pub const fn new(family: &'a str, size_px: u32, subpixel: Subpixel) -> Self {
+  pub const fn new(family: &'a str, size_px: f64, subpixel: Subpixel) -> Self {
     Self {
       family,
       bold_family: None,
@@ -248,7 +250,7 @@ pub struct Fonts {
   library:           Library,
   fontconfig:        Fontconfig,
   family:            String,
-  size_px:           u32,
+  size_px:           f64,
   /// Subpixel order for LCD rendering; `None` keeps grayscale coverage.
   subpixel:          Subpixel,
   /// Outline grid-fitting strength for every rasterization.
@@ -679,9 +681,10 @@ impl Fonts {
       let entry = &self.faces[face_idx];
       let face = harfbuzz::Face::new(map_font(&entry.path)?, entry.index);
       let mut font = harfbuzz::Font::new(face);
-      let scale = i32::try_from(self.size_px).unwrap_or(i32::MAX) * 64;
+      let scale = i32::try_from(fixed_px(self.size_px)).unwrap_or(i32::MAX);
       font.set_scale(scale, scale);
-      font.set_ppem(self.size_px, self.size_px);
+      let ppem = whole_px(self.size_px);
+      font.set_ppem(ppem, ppem);
       if !self.variations.is_empty() {
         let vars: Vec<harfbuzz::Variation> = self
           .variations
