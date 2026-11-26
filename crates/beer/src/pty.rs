@@ -235,10 +235,16 @@ impl Pty {
   /// the terminal's foreground process group differs from the shell's own. A
   /// failed query reports no job so a close is never blocked spuriously.
   pub fn has_foreground_job(&self) -> bool {
+    self
+      .foreground_group()
+      .is_some_and(|pgrp| pgrp != self.child.id())
+  }
+
+  /// The terminal's foreground process group, `None` when the query fails.
+  pub fn foreground_group(&self) -> Option<u32> {
     rustix::termios::tcgetpgrp(self.master.as_fd())
       .ok()
       .and_then(|pgrp| u32::try_from(pgrp.as_raw_nonzero().get()).ok())
-      .is_some_and(|pgrp| pgrp != self.child.id())
   }
 }
 

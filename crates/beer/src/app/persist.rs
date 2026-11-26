@@ -7,6 +7,7 @@ use std::{
   io::{self, Write as _},
   os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
   path::{Path, PathBuf},
+  time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use beer_window::WindowCtx;
@@ -35,6 +36,8 @@ struct SavedSession {
 struct SavedWindow {
   /// Closed and waiting for `--reattach` rather than on screen.
   parked:         bool,
+  /// When a parked window closed, in seconds since the Unix epoch.
+  closed:         Option<u64>,
   active:         usize,
   title_override: Option<String>,
   font_size:      u32,
@@ -97,7 +100,7 @@ impl App {
     let max_scrollback = self.config.main.saved_scrollback;
     let open = self.windows.iter_mut().map(|win| {
       (
-        false,
+        None,
         win.active,
         win.title_override.clone(),
         win.font_size,
@@ -105,11 +108,11 @@ impl App {
       )
     });
     let parked = self.parked.iter_mut().map(|parked| {
-      let (active, title_override, font_size, tabs) = parked.parts_mut();
-      (true, active, title_override, font_size, tabs)
+      let (active, title_override, font_size, closed, tabs) =
+        parked.parts_mut();
+      (Some(closed), active, title_override, font_size, tabs)
     });
-    for (is_parked, active, title_override, font_size, tabs) in
-      open.chain(parked)
+    for (closed, active, title_override, font_size, tabs) in open.chain(parked)
     {
       let mut saved_tabs = Vec::new();
       for tab in tabs.iter_mut() {
@@ -147,7 +150,12 @@ impl App {
         files.push(file);
       }
       windows.push(SavedWindow {
-        parked: is_parked,
+        parked: closed.is_some(),
+        closed: closed.and_then(|at: SystemTime| {
+          at.duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|since| since.as_secs())
+        }),
         active,
         title_override,
         font_size,
@@ -227,6 +235,9 @@ impl App {
         active,
         window.title_override,
         window.font_size,
+        window.closed.map_or_else(SystemTime::now, |secs| {
+          UNIX_EPOCH + Duration::from_secs(secs)
+        }),
       );
       if window.parked {
         self.parked.push(parked);

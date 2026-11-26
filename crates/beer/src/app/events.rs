@@ -115,7 +115,13 @@ impl App {
     };
     match reader.read_from(&*stream) {
       Ok(None) => {},
-      Ok(Some(req)) => {
+      Ok(Some(ipc::Request::List)) => {
+        ctx.unwatch(token);
+        if let Some((stream, ..)) = self.ipc_clients.remove(&token) {
+          ipc::send_list(stream, &self.list_parked());
+        }
+      },
+      Ok(Some(ipc::Request::Open(req))) => {
         let client = stream.try_clone().ok();
         self.ipc_clients.remove(&token);
         ctx.unwatch(token);
@@ -131,15 +137,29 @@ impl App {
           overrides,
           client,
         };
-        let parked = if req.reattach {
-          self.parked.pop()
-        } else {
-          None
+        let Some(nth) = req.reattach else {
+          self.open(ctx, launch);
+          return;
         };
-        match parked {
-          Some(parked) => self.open_parked(ctx, launch, parked),
-          None => self.open(ctx, launch),
+        if self.parked.is_empty() {
+          self.open(ctx, launch);
+          return;
+        }
+        let pidx = usize::try_from(nth.get())
+          .ok()
+          .and_then(|back| self.parked.len().checked_sub(back));
+        let Some(pidx) = pidx else {
+          if let Some(client) = launch.client {
+            let count = self.parked.len();
+            ipc::send_error(
+              client,
+              &format!("no closed window {nth}, the server keeps {count}"),
+            );
+          }
+          return;
         };
+        let parked = self.parked.remove(pidx);
+        self.open_parked(ctx, launch, parked);
       },
       Err(err) => {
         tracing::warn!("read ipc request: {err}");

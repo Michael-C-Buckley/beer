@@ -135,9 +135,11 @@ channel).
 
 *restore-sessions* = _bool_
 	In a resident *--server* process, closing a window keeps its tabs and
-	their shells running. *beer --reattach* brings back the newest one, and
-	opens a new window when none are kept. A shell that exits meanwhile closes
-	its tab. Default _false_.
+	their shells running. *beer --list* prints the kept windows, newest first,
+	with each tab's foreground program and directory. *beer --reattach* brings
+	back the newest one and *beer --reattach=N* the Nth in that list. Both open
+	a new window when none are kept, and an _N_ past the end fails. A shell
+	that exits meanwhile closes its tab. Default _false_.
 
 *detached-lifetime* = _integer_
 	Seconds a closed window's tabs wait for *--reattach* before their shells

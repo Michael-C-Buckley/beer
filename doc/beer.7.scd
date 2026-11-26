@@ -129,6 +129,9 @@ standalone path.
 Whether the server keeps running after its last window closes is set by
 *server-resident* in _beer.toml_(5); by default it stays resident.
 
+With *restore-sessions* in _beer.toml_(5), closed windows keep running in the
+server. *beer --list* prints them and *beer --reattach*[=_N_] reopens one.
+
 # GRAPHICS AND TEXT SIZING
 
 *beer* implements the kitty graphics protocol (inline raster images via the

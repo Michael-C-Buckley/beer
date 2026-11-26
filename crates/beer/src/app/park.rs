@@ -1,7 +1,13 @@
 //! Tabs of closed windows, kept running by a resident server with
 //! `restore-sessions` until `--reattach` brings them back or they expire.
 
-use std::time::Instant;
+use std::{
+  env,
+  fmt::Write as _,
+  fs,
+  path::Path,
+  time::{Duration, Instant, SystemTime},
+};
 
 use beer_window::{WindowCtx, WindowId};
 
@@ -22,16 +28,18 @@ pub(super) struct Parked {
   font_size:      u32,
   /// Timer that ends the wait after `detached-lifetime`.
   expiry:         u64,
+  closed:         SystemTime,
 }
 
 impl Parked {
   pub(super) fn parts_mut(
     &mut self,
-  ) -> (usize, Option<String>, u32, &mut Vec<Tab>) {
+  ) -> (usize, Option<String>, u32, SystemTime, &mut Vec<Tab>) {
     (
       self.active,
       self.title_override.clone(),
       self.font_size,
+      self.closed,
       &mut self.tabs,
     )
   }
@@ -68,13 +76,15 @@ impl App {
       win.active,
       win.title_override,
       win.font_size,
+      SystemTime::now(),
     );
     self.parked.push(parked);
     self.window_gone(ctx, id);
     self.mark_unsaved(ctx);
   }
 
-  /// Wrap a window's tabs for parking, starting their `detached-lifetime`.
+  /// Wrap the tabs of a window closed at `closed` for parking, running out
+  /// their `detached-lifetime` from then.
   pub(super) fn new_parked(
     &mut self,
     ctx: &mut dyn WindowCtx,
@@ -82,11 +92,14 @@ impl App {
     active: usize,
     title_override: Option<String>,
     font_size: u32,
+    closed: SystemTime,
   ) -> Parked {
     let expiry = self.alloc_token();
-    let lifetime = self.config.main.detached_lifetime;
-    if lifetime > 0 {
-      ctx.arm_timer(expiry, lifetime.saturating_mul(1000));
+    let lifetime = Duration::from_secs(self.config.main.detached_lifetime);
+    if !lifetime.is_zero() {
+      let left = lifetime.saturating_sub(closed.elapsed().unwrap_or_default());
+      let millis = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+      ctx.arm_timer(expiry, millis.max(1));
     }
     Parked {
       tabs,
@@ -94,6 +107,7 @@ impl App {
       title_override,
       font_size,
       expiry,
+      closed,
     }
   }
 
@@ -131,6 +145,57 @@ impl App {
     ctx.set_title(id, title);
     self.mark_unsaved(ctx);
     id
+  }
+
+  /// The parked windows for `beer --list`, newest first and numbered the way
+  /// `--reattach=N` counts them.
+  pub(super) fn list_parked(&self) -> String {
+    let home = env::var_os("HOME");
+    let lifetime = Duration::from_secs(self.config.main.detached_lifetime);
+    let mut text = String::new();
+    for (nth, parked) in self.parked.iter().rev().enumerate() {
+      let age = parked.closed.elapsed().unwrap_or_default();
+      let _ = write!(text, "{}  closed {} ago", nth + 1, short_duration(age));
+      if !lifetime.is_zero() {
+        let left = lifetime.saturating_sub(age);
+        let _ = write!(text, ", expires in {}", short_duration(left));
+      }
+      text.push('\n');
+      for tab in &parked.tabs {
+        let (program, cwd) = tab.session.as_ref().map_or_else(
+          || {
+            let program = tab
+              .pending_resume
+              .as_ref()
+              .and_then(|resume| resume.argv.first())
+              .map_or("shell", String::as_str);
+            (format!("{program}, not started"), tab.launch_cwd.as_deref())
+          },
+          |session| {
+            let pid = session
+              .pty
+              .foreground_group()
+              .unwrap_or_else(|| session.pty.pid());
+            let program = fs::read_to_string(format!("/proc/{pid}/comm"))
+              .map_or_else(
+                |_| "?".to_owned(),
+                |comm| comm.trim_end().to_owned(),
+              );
+            let cwd = session.term.cwd().map(Path::new);
+            (program, cwd.or(tab.launch_cwd.as_deref()))
+          },
+        );
+        let cwd = cwd.map_or_else(String::new, |cwd| {
+          match home.as_deref().and_then(|home| cwd.strip_prefix(home).ok()) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+            Some(rest) => format!("~/{}", rest.display()),
+            None => cwd.display().to_string(),
+          }
+        });
+        let _ = writeln!(text, "   {program}  {cwd}");
+      }
+    }
+    text
   }
 
   /// Kill the shells of the parked window whose expiry timer is `token`.
@@ -230,5 +295,16 @@ impl App {
       parked.active = parked.active.saturating_sub(1);
     }
     self.mark_unsaved(ctx);
+  }
+}
+
+/// `span` rounded down to its largest whole unit, such as `45s`, `12m` or `3h`.
+fn short_duration(span: Duration) -> String {
+  let secs = span.as_secs();
+  match secs {
+    0..60 => format!("{secs}s"),
+    60..3600 => format!("{}m", secs / 60),
+    3600..86_400 => format!("{}h", secs / 3600),
+    _ => format!("{}d", secs / 86_400),
   }
 }
