@@ -92,6 +92,8 @@ pub enum CommandState {
 }
 
 const RESIZE_REPORT_CAPACITY: usize = 49;
+/// `OSC 7577` reports held between drains, beyond which more are dropped.
+const MAX_RESUME_REPORTS: usize = 16;
 
 /// A bounded DEC 2048 geometry report.
 pub struct ResizeReport {
@@ -149,6 +151,9 @@ pub struct Term {
   /// Desktop notifications requested via OSC 9/777/99, drained by the
   /// front-end.
   notifications:         Vec<Notification>,
+  /// Unverified `OSC 7577` bodies since the last
+  /// [`Term::take_resume_reports`].
+  resume_reports:        Vec<Vec<u8>>,
   pending_notifications: HashMap<String, PendingNotification>,
   /// Progress reported through OSC 9;4, shown by the front-end in the title.
   progress:              Option<Progress>,
@@ -211,6 +216,7 @@ impl Term {
       bell:                  false,
       cwd:                   None,
       notifications:         Vec::new(),
+      resume_reports:        Vec::new(),
       pending_notifications: HashMap::new(),
       progress:              None,
       command:               CommandState::default(),
@@ -490,6 +496,11 @@ impl Term {
   /// The working directory last reported by the shell (OSC 7), if any.
   pub fn cwd(&self) -> Option<&str> {
     self.cwd.as_deref()
+  }
+
+  /// Drain the `OSC 7577` report bodies received since the last call.
+  pub fn take_resume_reports(&mut self) -> Vec<Vec<u8>> {
+    std::mem::take(&mut self.resume_reports)
   }
 
   /// Drain the desktop notifications requested since the last call.

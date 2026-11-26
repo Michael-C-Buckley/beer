@@ -10,6 +10,7 @@ use super::{
   CursorShape,
   DaLevel,
   Dynamic,
+  MAX_RESUME_REPORTS,
   Notification,
   Params,
   Progress,
@@ -296,6 +297,16 @@ impl Perform for Term {
       Some(&n) if n == b"0" || n == b"2" => {
         if let Some(text) = params.get(1) {
           self.title = Some(String::from_utf8_lossy(text).into_owned());
+        }
+      },
+      // OSC 7577: a Program Resume report, verified by the app, which holds
+      // the pty's token. Values exclude `;`, so the body is one parameter.
+      Some(&n) if n == b"7577" => {
+        if let Some(&body) = params.get(1)
+          && params.len() == 2
+          && self.resume_reports.len() < MAX_RESUME_REPORTS
+        {
+          self.resume_reports.push(body.to_vec());
         }
       },
       // OSC 7: the shell reports its cwd as a `file://host/path` URI.

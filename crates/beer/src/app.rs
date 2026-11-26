@@ -44,6 +44,7 @@ mod tabs;
 mod lifecycle;
 mod park;
 mod persist;
+mod resume;
 
 use tabs::{Activity, ConfirmClose};
 
@@ -110,6 +111,8 @@ struct Session {
   /// Latest resize notification that did not fit in the input queue.
   deferred_resize: Option<ResizeReport>,
   write_token:     Option<u64>,
+  /// `OSC7577_TOKEN` given to the shell, when Program Resume is on.
+  resume_token:    Option<String>,
 }
 
 struct TouchState {
@@ -182,6 +185,10 @@ struct Tab {
   restore:         Option<Vec<u8>>,
   /// Output arrived since the session was last saved.
   unsaved:         bool,
+  /// Program Resume records from this tab's programs.
+  resumes:         Vec<resume::Record>,
+  /// A saved program to start in place of the shell when the tab spawns.
+  pending_resume:  Option<resume::Resume>,
 }
 
 impl Tab {
@@ -221,6 +228,8 @@ impl Tab {
       activity: Activity::Idle,
       restore: None,
       unsaved: true,
+      resumes: Vec::new(),
+      pending_resume: None,
     }
   }
 }

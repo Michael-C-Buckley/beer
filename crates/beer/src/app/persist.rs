@@ -12,7 +12,14 @@ use std::{
 use beer_window::WindowCtx;
 use serde::{Deserialize, Serialize};
 
-use super::{App, SAVE_TOKEN, Tab, WindowLaunch, WindowOverrides};
+use super::{
+  App,
+  SAVE_TOKEN,
+  Tab,
+  WindowLaunch,
+  WindowOverrides,
+  resume::Resume,
+};
 
 /// How long output may go unsaved, so a crash loses at most this much.
 const SAVE_DELAY_MS: u64 = 30_000;
@@ -37,9 +44,11 @@ struct SavedWindow {
 #[derive(Serialize, Deserialize)]
 struct SavedTab {
   /// The tab's screen and scrollback as VT bytes, relative to the index.
-  file:  String,
-  cwd:   Option<PathBuf>,
-  title: Option<String>,
+  file:   String,
+  cwd:    Option<PathBuf>,
+  title:  Option<String>,
+  /// The program to start again, from its `OSC 7577` report.
+  resume: Option<Resume>,
 }
 
 impl App {
@@ -111,9 +120,10 @@ impl App {
             write_private(&dir.join(&file), bytes)?;
           }
           saved_tabs.push(SavedTab {
-            file:  file.clone(),
-            cwd:   tab.launch_cwd.clone(),
-            title: tab.title.clone(),
+            file:   file.clone(),
+            cwd:    tab.launch_cwd.clone(),
+            title:  tab.title.clone(),
+            resume: tab.pending_resume.clone(),
           });
           files.push(file);
           continue;
@@ -125,13 +135,14 @@ impl App {
           tab.unsaved = false;
         }
         saved_tabs.push(SavedTab {
-          file:  file.clone(),
-          cwd:   session
+          file:   file.clone(),
+          cwd:    session
             .term
             .cwd()
             .map(PathBuf::from)
             .or_else(|| tab.launch_cwd.clone()),
-          title: tab.title.clone(),
+          title:  tab.title.clone(),
+          resume: tab.resume_record().cloned(),
         });
         files.push(file);
       }
@@ -200,6 +211,7 @@ impl App {
           pty_token,
         );
         tab.title = saved_tab.title;
+        tab.pending_resume = saved_tab.resume;
         tab.restore = fs::read(dir.join(&saved_tab.file))
           .inspect_err(|err| tracing::warn!("read {}: {err}", saved_tab.file))
           .ok();

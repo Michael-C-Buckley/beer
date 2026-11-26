@@ -20,6 +20,7 @@ use super::{
   cursor_shape_from,
   logical_at,
   phys_at,
+  resume::new_token,
   status_code,
 };
 use crate::{
@@ -79,10 +80,22 @@ impl App {
     let cell = (m.width as u16, m.height as u16);
     let id = self.windows[widx].id;
     let window_number = self.windows[widx].window_number;
+    let resumed = self.windows[widx].tabs[tidx]
+      .pending_resume
+      .take()
+      .and_then(|saved| Some((self.resume_command(&saved)?, saved.cwd)));
+    let resume_token = self.resumes_programs().then(new_token).flatten();
     let tab = &mut self.windows[widx].tabs[tidx];
+    let restored = tab.restore.is_some() || resumed.is_some();
+    if let Some((command, dir)) = resumed {
+      tab.pending_command = command;
+      tab.launch_cwd = dir
+        .filter(|dir| dir.is_dir())
+        .or_else(|| tab.launch_cwd.take());
+    }
     // A saved directory can vanish while its tab waits to be reattached.
     let stale = tab.launch_cwd.as_deref().is_some_and(|dir| !dir.is_dir());
-    if tab.restore.is_some() && stale {
+    if restored && stale {
       tab.launch_cwd = None;
     }
     let env = mem::take(&mut tab.pending_env);
@@ -97,6 +110,7 @@ impl App {
       command: &command,
       window_id: window_number,
       shell_integration: self.config.shell_integration.enabled,
+      resume_token: resume_token.as_deref(),
     }) {
       Ok(pty) => pty,
       Err(err) => {
@@ -145,6 +159,7 @@ impl App {
       input: VecDeque::new(),
       deferred_resize: None,
       write_token: Some(write_token),
+      resume_token,
     });
     self.update_activity_timers(ctx);
   }
@@ -633,6 +648,9 @@ impl Tab {
       self.feed(ctx, &buf[..n]);
       fed = true;
       self.unsaved = true;
+    }
+    if fed {
+      self.apply_resume_reports();
     }
     (fed, false)
   }

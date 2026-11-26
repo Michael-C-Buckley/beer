@@ -31,6 +31,7 @@ pub mod codec;
 pub mod graphics;
 pub mod key;
 pub mod mouse;
+pub mod resume;
 pub mod sgr;
 pub mod style;
 pub mod text_size;

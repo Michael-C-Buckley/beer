@@ -60,6 +60,8 @@ pub struct SpawnOptions<'a> {
   pub command:           &'a [String],
   pub window_id:         u64,
   pub shell_integration: bool,
+  /// `OSC7577_TOKEN` for the child, which advertises Program Resume.
+  pub resume_token:      Option<&'a str>,
 }
 
 #[expect(
@@ -88,6 +90,7 @@ impl Pty {
       command,
       window_id,
       shell_integration,
+      resume_token,
     } = options;
     let master =
       openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
@@ -159,7 +162,11 @@ impl Pty {
             .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
             .env_remove("COLUMNS")
             .env_remove("LINES")
-            .env_remove("TERMCAP");
+            .env_remove("TERMCAP")
+            .env_remove("OSC7577_TOKEN");
+    if let Some(token) = resume_token {
+      cmd.env("OSC7577_TOKEN", token);
+    }
 
     // Clear the mask so terminal-generated SIGINT and SIGQUIT reach the job.
     // SAFETY: these calls run only in the child before exec. `ctty` is a
@@ -212,6 +219,11 @@ impl Pty {
   #[cfg(test)]
   pub fn wait(&mut self) -> io::Result<ExitStatus> {
     self.child.wait()
+  }
+
+  /// The process id of the pty's first process.
+  pub fn pid(&self) -> u32 {
+    self.child.id()
   }
 
   /// Reap the child without blocking, returning its status if it has exited.
@@ -468,6 +480,7 @@ mod tests {
       command:           &command,
       window_id:         1,
       shell_integration: false,
+      resume_token:      None,
     });
 
     // SAFETY: restore the mask captured before the test changed it.

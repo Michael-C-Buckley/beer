@@ -449,6 +449,9 @@ pub struct Main {
   pub detached_lifetime:  u64,
   /// Scrollback lines a saved session keeps per tab, on top of its screen.
   pub saved_scrollback:   usize,
+  /// Programs, by executable name, that a restored tab may start again from
+  /// their `OSC 7577` report. Empty turns Program Resume off.
+  pub resume_programs:    Vec<String>,
 }
 
 impl Default for Main {
@@ -486,6 +489,7 @@ impl Default for Main {
       restore_sessions:   false,
       detached_lifetime:  86_400,
       saved_scrollback:   10_000,
+      resume_programs:    Vec::new(),
     }
   }
 }

@@ -148,6 +148,13 @@ channel).
 	Older lines are left out of the file and do not come back after a
 	restart. Default _10000_.
 
+*resume-programs* = [_string_, ...]
+	Executable names, such as _"claude"_ or _"nvim"_, that a tab restored
+	after a server restart may start again in their own directory, from the
+	command they reported with Program Resume (*OSC 7577*). Only with
+	*restore-sessions*. Empty, the default, sets no *OSC7577_TOKEN* and resumes
+	nothing.
+
 # [colors]
 
 *foreground* = _color_, *background* = _color_

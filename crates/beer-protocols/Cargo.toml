@@ -8,6 +8,7 @@ license.workspace      = true
 readme                 = true
 
 [dependencies]
+sha2.workspace    = true
 xkeysym.workspace = true
 
 [dev-dependencies]
