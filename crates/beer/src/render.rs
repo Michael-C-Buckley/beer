@@ -4,12 +4,7 @@
 //! glyph can overflow its cell without being overwritten by the neighbouring
 //! cell's background.
 
-use std::{
-  collections::{HashMap, HashSet},
-  iter,
-  mem,
-  num::NonZeroU16,
-};
+use std::{iter, mem, num::NonZeroU16};
 
 use beer_protocols::{
   graphics::PLACEHOLDER,
@@ -51,20 +46,60 @@ pub struct Frame<'a> {
   pub images:       &'a Graphics,
 }
 
-/// Glyphs shaped for one cell of a run: the shaping face, the run's style, and
-/// each glyph's index and pixel offset from the cell origin.
-struct ShapedCell {
-  face_idx: usize,
-  style:    Style,
-  glyphs:   Vec<(u32, i32, i32)>,
+/// One glyph the shaper placed for a cell of a run: the cell it belongs to,
+/// its glyph index, and its pixel offset from that cell's origin.
+#[derive(Clone, Copy, Debug)]
+struct ShapedGlyph {
+  cell: u16,
+  gid:  u32,
+  x:    i32,
+  y:    i32,
 }
 
-/// The shaping plan for one row: which cells draw shaped glyphs, and which are
-/// covered by a ligature to their left and so draw nothing.
-#[derive(Default)]
+/// One shaped run of one style: the cell range it covers, the face it was
+/// shaped against, and the run's style.
+#[derive(Clone, Copy, Debug)]
+struct ShapedRun {
+  start:    u16,
+  end:      u16,
+  face_idx: usize,
+  style:    Style,
+}
+
+/// How the draw loop treats a cell of a shaped row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CellState {
+  /// Not part of a shaped run, or one whose cluster the shaping face does not
+  /// cover; the per-cell font path draws it.
+  Normal,
+  /// The shaper placed glyphs for this cell.
+  Shaped,
+  /// Absorbed by a ligature drawn from a cell to its left; nothing to draw.
+  Covered,
+}
+
+/// The shaping plan for one row, in buffers reused across rows.
+#[derive(Debug, Default)]
 struct ShapePlan {
-  shaped:  HashMap<usize, ShapedCell>,
-  covered: HashSet<usize>,
+  /// The shaped glyphs, sorted by cell (`HarfBuzz` order within a cell).
+  glyphs:  Vec<ShapedGlyph>,
+  /// The shaped runs, in ascending cell order.
+  runs:    Vec<ShapedRun>,
+  /// Per-cell state for the whole row; empty when shaping is disabled.
+  states:  Vec<CellState>,
+  /// Scratch for the run text and its cluster byte offsets.
+  text:    String,
+  offsets: Vec<(usize, usize)>,
+}
+
+impl ShapePlan {
+  fn clear(&mut self) {
+    self.glyphs.clear();
+    self.runs.clear();
+    self.states.clear();
+    self.text.clear();
+    self.offsets.clear();
+  }
 }
 
 #[derive(Clone, Copy)]
@@ -213,6 +248,11 @@ pub struct Renderer {
   /// Configured coverage compositing mode (downgraded to `Native` per frame
   /// when the background is translucent).
   blend: AlphaBlending,
+  /// Reused shaping-plan buffers; see [`Renderer::plan_shaping`].
+  plan:  ShapePlan,
+  /// Reused per-cell background colours of the row being painted; see
+  /// [`Renderer::render_row`].
+  bgs:   Vec<Rgb>,
 }
 
 #[expect(
@@ -230,6 +270,8 @@ impl Renderer {
       pad: (0, 0),
       band: (0, u32::MAX),
       blend: AlphaBlending::default(),
+      plan: ShapePlan::default(),
+      bgs: Vec::new(),
     }
   }
 
@@ -353,6 +395,10 @@ impl Renderer {
         fg
       }
     };
+    // Per-cell background colours for `room_at`; reused across rows.
+    let mut bgs = mem::take(&mut self.bgs);
+    bgs.clear();
+    bgs.resize(cols, theme.bg);
     let blank = Cell::default();
     for (x, cell) in cells
       .iter()
@@ -361,6 +407,7 @@ impl Renderer {
       .enumerate()
     {
       let (bg, fill) = bg_at(x, cell);
+      bgs[x] = bg;
       if fill {
         canvas.fill_rect(
           pad_x + x as i32 * m.width as i32,
@@ -386,19 +433,20 @@ impl Renderer {
 
     // Shape the row's runs up front so the draw loop can place ligature glyphs
     // and skip the cells they absorb.
-    let plan = if self.fonts.ligatures() {
+    let mut plan = mem::take(&mut self.plan);
+    plan.clear();
+    if self.fonts.ligatures() {
       let tinted =
         theme.selection_can_tint() && selection.visible(cols.min(cells.len()));
       self.plan_shaping(
+        &mut plan,
         cells,
         cols,
         blink_on,
         rapid_on,
         tinted.then_some(&fg_at),
-      )
-    } else {
-      ShapePlan::default()
-    };
+      );
+    }
     let overflow = self.fonts.overflow();
     let (cursor_x, cursor_y) = grid.cursor();
     let cursor_x =
@@ -407,11 +455,14 @@ impl Renderer {
     let room_at = |x: usize| {
       let next = (x + 1 < cols && cursor_x != Some(x + 1))
         .then(|| cells.get(x + 1).unwrap_or(&blank));
-      let same_bg =
-        next.is_some_and(|n| bg_at(x + 1, n) == bg_at(x, &cells[x]));
+      // Equal neighbouring backgrounds keep an overflowing glyph readable.
+      let same_bg = next.is_some_and(|_| bgs.get(x + 1) == bgs.get(x));
       overflow_room(overflow, next, same_bg)
     };
 
+    // Cursors into the plan, walked in ascending cell order.
+    let mut glyph_i = 0usize;
+    let mut run_i = 0usize;
     for (x, cell) in cells.iter().take(cols).enumerate() {
       if cell.flags.contains(Flags::WIDE_CONT)
         || cell.flags.contains(Flags::HIDDEN)
@@ -503,63 +554,67 @@ impl Renderer {
         && draw_geometric(&mut canvas, cell.c, origin_x, row_top, m, fg)
       {
         // Box drawing, block elements, and sextants are drawn geometrically so
-        // they fill the cell exactly and tile seamlessly - fonts leave seams.
-      } else if let Some(sc) = plan.shaped.get(&x) {
-        // Glyphs the run shaper placed for this cell (including ligatures that
-        // spill into the covered cells to the right).
-        let sub = self.sub_mode(opaque_bg);
-        // A ligature keeps its natural width across the cells it covers.
-        let lone = sc.glyphs.len() == 1 && !plan.covered.contains(&(x + 1));
-        let fit = lone.then_some(if wide { 2 } else { 1 });
-        let room = fit.map_or(1, |_| room_at(x));
-        for &(gid, gx, gy) in &sc.glyphs {
-          if let Ok(glyph) =
-            self
-              .fonts
-              .glyph_indexed(sc.face_idx, gid, sc.style, fit, room)
-          {
-            blit_glyph(
-              &mut canvas,
-              glyph,
-              m,
-              origin_x + gx,
-              row_top,
-              gy,
-              &ink,
-              sub,
-            );
-          }
-        }
-      } else if plan.covered.contains(&x) {
-        // Absorbed by a ligature that a cell to the left already drew.
+        // they fill the cell exactly and tile seamlessly; fonts leave seams.
       } else {
-        if cell.c != ' ' {
-          self.draw_glyph_within(
-            &mut canvas,
-            cell.c,
-            style,
-            room_at(x),
-            origin_x,
-            row_top,
-            &ink,
-            opaque_bg,
-          );
-        }
-        // No shaper available for this cluster: stack the marks over the
-        // base using each mark glyph's own bearings.
-        if let Some(marks) = &cell.combining {
-          for mark in marks.chars() {
-            self.draw_glyph_within(
+        match plan.states.get(x).copied().unwrap_or(CellState::Normal) {
+          CellState::Normal => {
+            self.draw_plain_cell(
               &mut canvas,
-              mark,
+              cell,
+              x,
               style,
-              1,
+              &room_at,
+              &ink,
               origin_x,
               row_top,
-              &ink,
               opaque_bg,
             );
-          }
+          },
+          CellState::Shaped => {
+            // Glyphs the run shaper placed for this cell (including
+            // ligatures that spill into the covered cells to the right).
+            while plan
+              .runs
+              .get(run_i)
+              .is_some_and(|run| usize::from(run.end) <= x)
+            {
+              run_i += 1;
+            }
+            if let Some(run) = plan
+              .runs
+              .get(run_i)
+              .filter(|run| usize::from(run.start) <= x)
+            {
+              let first = glyph_i;
+              while plan
+                .glyphs
+                .get(glyph_i)
+                .is_some_and(|glyph| usize::from(glyph.cell) == x)
+              {
+                glyph_i += 1;
+              }
+              // A ligature keeps its natural width across the cells it
+              // covers.
+              let lone = glyph_i - first == 1
+                && plan.states.get(x + 1) != Some(&CellState::Covered);
+              let fit = lone.then_some(if wide { 2 } else { 1 });
+              let room = fit.map_or(1, |_| room_at(x));
+              self.blit_shaped(
+                &mut canvas,
+                &plan.glyphs[first..glyph_i],
+                run.face_idx,
+                run.style,
+                fit,
+                room,
+                m,
+                origin_x,
+                row_top,
+                &ink,
+                opaque_bg,
+              );
+            }
+          },
+          CellState::Covered => {},
         }
       }
       draw_decorations(&mut canvas, cell, theme, origin_x, row_top, m, fg);
@@ -595,6 +650,9 @@ impl Renderer {
     if grid.view_at_bottom() && grid.cursor().1 == y {
       self.draw_cursor(&mut canvas, grid, theme, m, focused, blink_on);
     }
+    // Hand the buffers back for the next row.
+    self.plan = plan;
+    self.bgs = bgs;
   }
 
   /// Draw the incremental-search prompt across the bottom row, over whatever
@@ -794,17 +852,18 @@ impl Renderer {
   }
 
   /// Shape runs of one style, splitting by foreground when selection can tint.
-  /// Record cells absorbed by ligatures so the draw loop skips them. Cells
-  /// the shaping face does not cover fall back to the per-cell font path.
+  /// Cells absorbed by a ligature are marked for the draw loop to skip;
+  /// `.notdef` clusters fall back to the per-cell font path.
   fn plan_shaping(
     &mut self,
+    plan: &mut ShapePlan,
     cells: &[Cell],
     cols: usize,
     blink_on: bool,
     rapid_on: bool,
     fg_at: Option<&impl Fn(usize) -> Rgb>,
-  ) -> ShapePlan {
-    let mut plan = ShapePlan::default();
+  ) {
+    plan.states.resize(cols, CellState::Normal);
     let cols = cols.min(cells.len());
     let eligible = |x| shapeable(&cells[x], blink_on, rapid_on);
     let mut x = 0;
@@ -828,42 +887,54 @@ impl Renderer {
       if x - start == 1 {
         continue;
       }
-      let mut text = String::with_capacity(x - start);
-      let mut offsets = Vec::with_capacity(x - start);
+      plan.text.clear();
+      plan.offsets.clear();
       for (offset, cell) in cells[start..x].iter().enumerate() {
-        offsets.push((text.len(), start + offset));
-        text.push(cell.c);
+        plan.offsets.push((plan.text.len(), start + offset));
+        plan.text.push(cell.c);
       }
-      let Some(run) = self.fonts.shape_run(&text, style) else {
+      let Some(run) = self.fonts.shape_run(&plan.text, style) else {
         continue;
       };
-      let mut present: HashSet<usize> = HashSet::new();
-      let mut by_cluster: HashMap<usize, Vec<(u32, i32, i32)>> = HashMap::new();
+      // A cell the shaper output never names was merged into a ligature; a
+      // `.notdef`-only cluster falls back to the per-cell path.
+      for state in &mut plan.states[start..x] {
+        *state = CellState::Covered;
+      }
+      let first_glyph = plan.glyphs.len();
       for glyph in &run.glyphs {
-        let cluster = glyph.cluster as usize;
-        present.insert(cluster);
+        let at = plan
+          .offsets
+          .partition_point(|&(byte, _)| byte < glyph.cluster as usize);
+        let Some(&(_, cell)) = plan
+          .offsets
+          .get(at)
+          .filter(|&&(byte, _)| byte == glyph.cluster as usize)
+        else {
+          continue;
+        };
         if glyph.gid != 0 {
-          by_cluster
-            .entry(cluster)
-            .or_default()
-            .push((glyph.gid, glyph.x, glyph.y));
-        }
-      }
-      for &(offset, cell_x) in &offsets {
-        if let Some(glyphs) = by_cluster.remove(&offset) {
-          plan.shaped.insert(cell_x, ShapedCell {
-            face_idx: run.face_idx,
-            style,
-            glyphs,
+          plan.states[cell] = CellState::Shaped;
+          plan.glyphs.push(ShapedGlyph {
+            cell: cell as u16,
+            gid:  glyph.gid,
+            x:    glyph.x,
+            y:    glyph.y,
           });
-        } else if !present.contains(&offset) {
-          // Merged into a ligature that a cell to the left draws.
-          plan.covered.insert(cell_x);
+        } else if plan.states[cell] == CellState::Covered {
+          plan.states[cell] = CellState::Normal;
         }
-        // A present-but-.notdef cluster falls through to the per-cell path.
       }
+      // Sort the run's glyphs by cell (RTL runs come out right to left);
+      // HarfBuzz order within a cell is kept.
+      plan.glyphs[first_glyph..].sort_by_key(|glyph| glyph.cell);
+      plan.runs.push(ShapedRun {
+        start: start as u16,
+        end: x as u16,
+        face_idx: run.face_idx,
+        style,
+      });
     }
-    plan
   }
 
   #[expect(
@@ -890,6 +961,87 @@ impl Renderer {
       |_| fg,
       opaque,
     );
+  }
+
+  /// Blit one cell's shaped glyphs (see [`Self::plan_shaping`]); `fit` and
+  /// `room` follow the draw loop's ligature fitting.
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "renderer hot path keeps pixel parameters explicit"
+  )]
+  fn blit_shaped(
+    &mut self,
+    canvas: &mut Canvas,
+    glyphs: &[ShapedGlyph],
+    face_idx: usize,
+    style: Style,
+    fit: Option<u32>,
+    room: u32,
+    m: CellMetrics,
+    origin_x: i32,
+    row_top: i32,
+    ink: &impl Fn(i32) -> Rgb,
+    opaque: bool,
+  ) {
+    let sub = self.sub_mode(opaque);
+    for glyph in glyphs {
+      if let Ok(g) = self
+        .fonts
+        .glyph_indexed(face_idx, glyph.gid, style, fit, room)
+      {
+        blit_glyph(
+          canvas,
+          g,
+          m,
+          origin_x + glyph.x,
+          row_top,
+          glyph.y,
+          ink,
+          sub,
+        );
+      }
+    }
+  }
+
+  /// Draw a cell left to the per-cell font path: its glyph, with any
+  /// combining marks stacked over it.
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "renderer hot path keeps pixel parameters explicit"
+  )]
+  fn draw_plain_cell(
+    &mut self,
+    canvas: &mut Canvas,
+    cell: &Cell,
+    x: usize,
+    style: Style,
+    room: &impl Fn(usize) -> u32,
+    ink: &impl Fn(i32) -> Rgb,
+    origin_x: i32,
+    row_top: i32,
+    opaque: bool,
+  ) {
+    if cell.c != ' ' {
+      self.draw_glyph_within(
+        canvas,
+        cell.c,
+        style,
+        room(x),
+        origin_x,
+        row_top,
+        ink,
+        opaque,
+      );
+    }
+    // No shaper available for this cluster: stack the marks over the base
+    // using each mark glyph's own bearings.
+    if let Some(marks) = &cell.combining {
+      for mark in marks.chars() {
+        self.draw_glyph_within(
+          canvas, mark, style, 1, origin_x, row_top, ink, opaque,
+        );
+      }
+    }
   }
 
   /// [`Self::draw_glyph`] for a glyph that may widen to `room` cells.
