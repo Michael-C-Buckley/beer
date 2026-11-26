@@ -32,6 +32,10 @@ pub struct Cli {
   /// Keep the window open after the command exits.
   #[pound(long)]
   pub hold:              bool,
+  /// Bring back the newest window a `restore-sessions` server kept after it
+  /// closed, or open a new one when it kept none.
+  #[pound(long)]
+  pub reattach:          bool,
   /// backwards compatibility for xdg-terminal-exec and xterm
   #[pound(short = 'e', hidden)]
   pub execute:           bool,

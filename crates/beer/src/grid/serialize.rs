@@ -10,10 +10,11 @@ const LAYOUT_FLAGS: Flags = Flags::WIDE_CONT
   .union(Flags::PRINTED_SPACE);
 
 impl Grid {
-  /// Write the main screen's scrollback and rows as VT bytes that rebuild them
-  /// in a fresh terminal of any width. Soft-wrapped rows reflow there. The
-  /// stream ends with the default pen and the cursor at the start of a row.
-  pub fn write_vt(&self, out: &mut Vec<u8>) {
+  /// Write the main screen's rows and its newest `max_scrollback` scrollback
+  /// lines as VT bytes that rebuild them in a fresh terminal of any width.
+  /// Soft-wrapped rows reflow there. The stream ends with the default pen and
+  /// the cursor at the start of a row.
+  pub fn write_vt(&self, max_scrollback: usize, out: &mut Vec<u8>) {
     let screen = self.alt_saved.as_deref().unwrap_or(&self.lines);
     let used = screen
       .iter()
@@ -25,7 +26,13 @@ impl Grid {
     let mut pen = Cell::default();
     let mut link = None;
     out.extend_from_slice(b"\x1b[0m");
-    let mut rows = self.scrollback.iter().chain(&screen[..used]).peekable();
+    let skipped = self.scrollback.len().saturating_sub(max_scrollback);
+    let mut rows = self
+      .scrollback
+      .iter()
+      .skip(skipped)
+      .chain(&screen[..used])
+      .peekable();
     let mut last_wrapped = false;
     while let Some(line) = rows.next() {
       let wide_next = rows

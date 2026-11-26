@@ -22,6 +22,7 @@ use super::{
   MAX_PENDING_IPC_CLIENTS,
   RAPID_BLINK_MS,
   RAPID_BLINK_TOKEN,
+  SAVE_TOKEN,
   WinState,
   WindowLaunch,
   WindowOverrides,
@@ -122,14 +123,23 @@ impl App {
           title:  req.title,
           app_id: req.app_id,
         };
-        self.open(ctx, WindowLaunch {
+        let launch = WindowLaunch {
           cwd: req.cwd.map(PathBuf::from),
           env: req.env,
           command: req.command,
           hold: req.hold,
           overrides,
           client,
-        });
+        };
+        let parked = if req.reattach {
+          self.parked.pop()
+        } else {
+          None
+        };
+        match parked {
+          Some(parked) => self.open_parked(ctx, launch, parked),
+          None => self.open(ctx, launch),
+        };
       },
       Err(err) => {
         tracing::warn!("read ipc request: {err}");
@@ -238,6 +248,7 @@ impl App {
         self.ipc_sweep_armed = false;
         self.expire_clients(ctx);
       },
+      SAVE_TOKEN => self.save_session(ctx),
       _ => return false,
     }
     true

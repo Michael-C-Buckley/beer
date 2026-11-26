@@ -42,6 +42,8 @@ mod session;
 mod tabs;
 
 mod lifecycle;
+mod park;
+mod persist;
 
 use tabs::{Activity, ConfirmClose};
 
@@ -82,6 +84,7 @@ const IPC_SWEEP_TOKEN: u64 = 3;
 const IPC_LISTEN_TOKEN: u64 = 4;
 const RAPID_BLINK_TOKEN: u64 = 5;
 const ACTIVITY_TOKEN: u64 = 6;
+const SAVE_TOKEN: u64 = 7;
 const TOKEN_BASE: u64 = 16;
 
 #[derive(Clone, Copy)]
@@ -175,6 +178,10 @@ struct Tab {
   unseen_output:   bool,
   resized_at:      Option<Instant>,
   activity:        Activity,
+  /// A saved screen and scrollback to replay before the shell's output.
+  restore:         Option<Vec<u8>>,
+  /// Output arrived since the session was last saved.
+  unsaved:         bool,
 }
 
 impl Tab {
@@ -212,6 +219,8 @@ impl Tab {
       unseen_output: false,
       resized_at: None,
       activity: Activity::Idle,
+      restore: None,
+      unsaved: true,
     }
   }
 }
@@ -382,8 +391,12 @@ pub struct App {
   anim_armed:      bool,
   activity_armed:  bool,
   ipc_sweep_armed: bool,
+  /// A session save is scheduled under [`SAVE_TOKEN`].
+  save_armed:      bool,
   modifiers:       Modifiers,
   windows:         Vec<WinState>,
+  /// Tabs of closed windows awaiting `--reattach`, newest last.
+  parked:          Vec<park::Parked>,
   focused:         usize,
   clipboard:       String,
   primary_clip:    String,

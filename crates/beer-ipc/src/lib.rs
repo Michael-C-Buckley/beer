@@ -27,17 +27,20 @@ const MAX_REQUEST: usize = 1 << 20;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OpenRequest {
   /// Directory the child shell starts in (the client's cwd); `None` inherits.
-  pub cwd:     Option<String>,
+  pub cwd:      Option<String>,
   /// Environment for the child shell (the client's environment).
-  pub env:     Vec<(String, String)>,
+  pub env:      Vec<(String, String)>,
   /// Window title override; `None` uses the server's configured title.
-  pub title:   Option<String>,
+  pub title:    Option<String>,
   /// Window `app_id` override; `None` uses the server's configured app-id.
-  pub app_id:  Option<String>,
+  pub app_id:   Option<String>,
   /// Command and arguments to execute; empty starts the login shell.
-  pub command: Vec<String>,
+  pub command:  Vec<String>,
   /// Keep the window open after the child exits.
-  pub hold:    bool,
+  pub hold:     bool,
+  /// Bring back the newest window closed under `restore-sessions` instead of
+  /// starting a shell, when the server holds one.
+  pub reattach: bool,
 }
 
 /// The daemon socket for the selected graphical session.
@@ -210,6 +213,7 @@ impl OpenRequest {
       put_bytes(&mut body, arg.as_bytes());
     }
     body.push(u8::from(self.hold));
+    body.push(u8::from(self.reattach));
     let mut frame = Vec::with_capacity(body.len() + 4);
     put_u32(&mut frame, body.len() as u32);
     frame.extend_from_slice(&body);
@@ -243,14 +247,15 @@ impl OpenRequest {
     let title = take_optional_str(&mut rest);
     let app_id = take_optional_str(&mut rest);
     let command = take_optional_strings(&mut rest)?;
-    let hold = rest.first().is_some_and(|byte| *byte != 0);
+    let flag = |at: usize| rest.get(at).is_some_and(|byte| *byte != 0);
     Some(Self {
       cwd,
       env,
       title,
       app_id,
       command,
-      hold,
+      hold: flag(0),
+      reattach: flag(1),
     })
   }
 }
@@ -477,12 +482,13 @@ mod tests {
   #[test]
   fn title_and_app_id_round_trip() {
     round_trip(&OpenRequest {
-      cwd:     None,
-      env:     Vec::new(),
-      title:   Some("build".into()),
-      app_id:  Some("dev.notashelf.beer.build".into()),
-      command: vec!["sh".into(), "-c".into(), "exit 7".into()],
-      hold:    true,
+      cwd:      None,
+      env:      Vec::new(),
+      title:    Some("build".into()),
+      app_id:   Some("dev.notashelf.beer.build".into()),
+      command:  vec!["sh".into(), "-c".into(), "exit 7".into()],
+      hold:     true,
+      reattach: true,
     });
   }
 

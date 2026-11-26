@@ -32,6 +32,7 @@ impl WindowApp for App {
           ctx.watch_readable(listener.as_raw_fd(), IPC_LISTEN_TOKEN);
           self.ipc_listener = Some(listener);
           self.ipc_socket = path;
+          self.restore_session(ctx);
         },
         Err(err) => {
           tracing::error!("bind daemon socket: {err}");
@@ -88,6 +89,8 @@ impl WindowApp for App {
       self.focused = idx;
     }
     self.sync_idle_inhibit(ctx, idx);
+    self.ensure_renderer(idx);
+    self.apply_initial_size(ctx, idx);
     let unspawned: Vec<usize> = self.windows[idx]
       .tabs
       .iter()
@@ -151,6 +154,11 @@ impl WindowApp for App {
   }
 
   fn on_close(&mut self, ctx: &mut dyn WindowCtx, id: WindowId) {
+    if self.parks_on_close() {
+      self.park(ctx, id);
+      self.flush_redraw(ctx);
+      return;
+    }
     if let Some(idx) = self.win_index(id)
       && self.config.main.confirm_close
       && self.windows[idx].tabs.iter().any(|t| {
@@ -257,6 +265,8 @@ impl WindowApp for App {
     } else if let Some((widx, tidx)) = self.tab_where(|t| t.pty_token == token)
     {
       self.read_pty(ctx, widx, tidx);
+    } else if let Some((pidx, tidx)) = self.parked_tab(token) {
+      self.read_parked(ctx, pidx, tidx);
     } else if self.ipc_clients.contains_key(&token) {
       self.read_client(ctx, token);
     }
@@ -269,14 +279,18 @@ impl WindowApp for App {
         .session
         .as_ref()
         .is_some_and(|s| s.write_token == Some(token))
-    }) && let Some(session) = self.windows[widx].tabs[tidx].session.as_mut()
-    {
-      session.flush_input(ctx);
+    }) {
+      if let Some(session) = self.windows[widx].tabs[tidx].session.as_mut() {
+        session.flush_input(ctx);
+      }
+    } else {
+      self.flush_parked(ctx, token);
     }
   }
 
   fn on_timer(&mut self, ctx: &mut dyn WindowCtx, token: u64) {
-    if !self.handle_global_timer(ctx, token)
+    if !self.expire_parked(ctx, token)
+      && !self.handle_global_timer(ctx, token)
       && let Some((idx, kind)) = self.window_timer(token)
     {
       self.handle_window_timer(ctx, token, idx, kind);
@@ -287,6 +301,10 @@ impl WindowApp for App {
   fn on_reload(&mut self, ctx: &mut dyn WindowCtx) {
     self.reload_config(ctx);
     self.flush_redraw(ctx);
+  }
+
+  fn on_terminate(&mut self, ctx: &mut dyn WindowCtx) {
+    self.save_session(ctx);
   }
 
   fn on_sigchld(&mut self, ctx: &mut dyn WindowCtx) {

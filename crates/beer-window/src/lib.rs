@@ -360,6 +360,8 @@ pub trait App {
   fn on_reload(&mut self, ctx: &mut dyn WindowCtx);
   /// A child-process signal (SIGCHLD) fired; reap any exited shells.
   fn on_sigchld(&mut self, ctx: &mut dyn WindowCtx);
+  /// SIGTERM, SIGINT or SIGHUP arrived and the loop is about to stop.
+  fn on_terminate(&mut self, ctx: &mut dyn WindowCtx);
 
   /// Repaint `id` if its displayed state changed since the last present. Called
   /// after [`WindowCtx::request_redraw`] once the backend can paint.

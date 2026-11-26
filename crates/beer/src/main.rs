@@ -34,16 +34,17 @@ fn run(cli: Cli) -> misstep::Result<ExitCode> {
   // window's exit status. `--no-daemon` and `--server` opt out.
   if !cli.server && !cli.no_daemon {
     let req = ipc::OpenRequest {
-      cwd:     cli
+      cwd:      cli
         .working_directory
         .clone()
         .or_else(|| env::current_dir().ok())
         .map(|p| p.to_string_lossy().into_owned()),
-      env:     env::vars().collect(),
-      title:   cli.title.clone(),
-      app_id:  cli.app_id.clone(),
-      command: cli.command.clone(),
-      hold:    cli.hold,
+      env:      env::vars().collect(),
+      title:    cli.title.clone(),
+      app_id:   cli.app_id.clone(),
+      command:  cli.command.clone(),
+      hold:     cli.hold,
+      reattach: cli.reattach,
     };
     match ipc::run_client(&req, &beer_wayland::instance_name()) {
       Ok(code) => return Ok(ExitCode::from(code)),
@@ -56,15 +57,16 @@ fn run(cli: Cli) -> misstep::Result<ExitCode> {
   let config = Config::load(&paths);
   tracing::info!(server = cli.server, "starting beer");
   let initial = ipc::OpenRequest {
-    cwd:     cli
+    cwd:      cli
       .working_directory
       .or_else(|| env::current_dir().ok())
       .map(|p| p.to_string_lossy().into_owned()),
-    env:     env::vars().collect(),
-    title:   cli.title,
-    app_id:  cli.app_id,
-    command: cli.command,
-    hold:    cli.hold,
+    env:      env::vars().collect(),
+    title:    cli.title,
+    app_id:   cli.app_id,
+    command:  cli.command,
+    hold:     cli.hold,
+    reattach: false,
   };
   let ipc_instance = cli.server.then(beer_wayland::instance_name);
   let app = App::new(config, paths, ipc_instance, initial)?;

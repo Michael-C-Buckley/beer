@@ -190,7 +190,10 @@ fn watch_process_signals(event_loop: &EventLoop<'_, WaylandState>) {
           Signal::SIGUSR1 => app.on_reload(plat),
           Signal::SIGCHLD => app.on_sigchld(plat),
           // Unwind normally so the app can remove its daemon socket.
-          _ => plat.exit = true,
+          _ => {
+            app.on_terminate(plat);
+            plat.exit = true;
+          },
         }
       });
   if let Err(err) = result {
