@@ -379,9 +379,16 @@ impl App {
       self.windows[idx].snaps.clear();
       self.windows[idx].bar_snaps.clear();
       self.resize_grid(ctx, idx);
+      self.sync_idle_inhibit(ctx, idx);
       self.windows[idx].needs_draw = true;
     }
     self.update_activity_timers(ctx);
+  }
+
+  /// Inhibit idle while window `idx` is focused, if `idle-inhibit` is set.
+  pub(super) fn sync_idle_inhibit(&self, ctx: &mut dyn WindowCtx, idx: usize) {
+    let win = &self.windows[idx];
+    ctx.set_idle_inhibit(win.id, win.focused && self.config.main.idle_inhibit);
   }
 
   /// Request a repaint for every window whose displayed state changed since the

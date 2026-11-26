@@ -41,7 +41,7 @@ fn kitty_graphics_apc_transmits_and_displays() {
   feed(&mut t, seq.as_bytes());
   // With an 8x16 cell the 2x2 image occupies one cell, stamped at (0,0).
   let cell = t.grid().cell(0, 0);
-  assert_eq!(cell.image.map(|r| r.image), Some(1));
+  assert_eq!(cell.image().map(|r| r.image), Some(1));
   let resp = t.take_response();
   assert!(resp.windows(2).any(|w| w == b"OK"), "expected OK response");
 }
@@ -66,13 +66,13 @@ fn kitty_graphics_scrolls_to_fit_image() {
   // and image rows start at row 1 (dy=0 there, dy=2 at row 3).
   let top_cell = t.grid().cell(0, 1);
   assert_eq!(
-    top_cell.image.map(|r| (r.image, r.dy)),
+    top_cell.image().map(|r| (r.image, r.dy)),
     Some((2, 0)),
     "top row of image should be at grid row 1 after scroll"
   );
   let bot_cell = t.grid().cell(0, 3);
   assert_eq!(
-    bot_cell.image.map(|r| (r.image, r.dy)),
+    bot_cell.image().map(|r| (r.image, r.dy)),
     Some((2, 2)),
     "bottom row of image should be at grid row 3"
   );
@@ -133,7 +133,7 @@ fn kitty_unicode_placeholder_virtual_placement() {
   let seq = format!("\x1b_Ga=T,U=1,i=7,c=1,r=1,f=32,s=1,v=1;{px}\x1b\\");
   feed(&mut t, seq.as_bytes());
   assert!(
-    t.grid().cell(0, 0).image.is_none(),
+    t.grid().cell(0, 0).image().is_none(),
     "virtual placement stamps nothing"
   );
   assert!(t.graphics().placement(7, 0).is_some());
@@ -202,12 +202,12 @@ fn sgr_underline_styles_and_lines() {
   let mut t = Term::new(20, 1);
   feed(&mut t, b"\x1b[4:3;58;5;1;53mX");
   let cell = t.grid().cell(0, 0);
-  assert_eq!(cell.underline, Underline::Curly);
+  assert_eq!(cell.underline(), Underline::Curly);
   assert_eq!(cell.underline_color, Color::Indexed(1));
   assert!(cell.flags.contains(Flags::OVERLINE));
   // 4:0 turns the underline back off.
   feed(&mut t, b"\x1b[4:0mY");
-  assert_eq!(t.grid().cell(1, 0).underline, Underline::None);
+  assert_eq!(t.grid().cell(1, 0).underline(), Underline::None);
 }
 
 #[test]

@@ -46,7 +46,7 @@ use crate::{
 };
 
 /// A clipboard request from the application (OSC 52), for the front-end to act
-/// on since it owns the Wayland selections.
+/// on since it owns the selections.
 #[derive(Clone, Debug)]
 pub enum ClipboardOp {
   /// Set the clipboard (or primary) to `text`.
@@ -738,14 +738,14 @@ impl Term {
         1 => pen.flags.insert(Flags::BOLD),
         2 => pen.flags.insert(Flags::DIM),
         3 => pen.flags.insert(Flags::ITALIC),
-        4 => pen.underline = underline_from(p),
+        4 => pen.set_underline(underline_from(p)),
         7 => pen.flags.insert(Flags::REVERSE),
         8 => pen.flags.insert(Flags::HIDDEN),
         9 => pen.flags.insert(Flags::STRIKE),
-        21 => pen.underline = Underline::Double,
+        21 => pen.set_underline(Underline::Double),
         22 => pen.flags.remove(Flags::BOLD.union(Flags::DIM)),
         23 => pen.flags.remove(Flags::ITALIC),
-        24 => pen.underline = Underline::None,
+        24 => pen.set_underline(Underline::None),
         27 => pen.flags.remove(Flags::REVERSE),
         28 => pen.flags.remove(Flags::HIDDEN),
         29 => pen.flags.remove(Flags::STRIKE),

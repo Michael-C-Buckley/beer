@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, Modifiers};
+use beer_protocols::key::{KeyEvent, Keysym, Modifiers};
 
 /// An action a key binding can trigger.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

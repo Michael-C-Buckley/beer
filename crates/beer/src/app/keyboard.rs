@@ -4,6 +4,7 @@ use std::{
   io::Write as _,
   path::PathBuf,
   process::{Command, Stdio},
+  thread,
 };
 
 use beer_protocols::key;
@@ -443,40 +444,35 @@ impl App {
     clippy::disallowed_methods,
     reason = "configured URL opener is a user feature"
   )]
-  pub(super) fn open_url(&self, url: &str) {
+  pub(super) fn open_url(&mut self, url: &str) {
     let Some((program, args)) = self.config.url.launch.split_first() else {
       return;
     };
-    let _ = Command::new(program)
-      .args(args)
-      .arg(url)
-      .stdin(Stdio::null())
-      .stdout(Stdio::null())
-      .stderr(Stdio::null())
-      .spawn()
-      .inspect_err(|err| tracing::warn!("open url {url:?}: {err}"));
+    let mut cmd = Command::new(program);
+    cmd.args(args).arg(url);
+    self.spawn_helper(&mut cmd, "open url", Stdio::null());
   }
 
-  fn pipe_command_output(&self, idx: usize) {
+  fn pipe_command_output(&mut self, idx: usize) {
     let text = self.windows[idx]
       .session()
       .and_then(|s| s.term.grid().last_command_output());
     if let Some(text) = text {
-      self.pipe_text(idx, &text);
+      self.pipe_text(idx, text);
     }
   }
 
-  fn pipe_visible(&self, idx: usize) {
+  fn pipe_visible(&mut self, idx: usize) {
     if let Some(s) = self.windows[idx].session() {
       let text = s.term.grid().visible_text();
-      self.pipe_text(idx, &text);
+      self.pipe_text(idx, text);
     }
   }
 
-  fn pipe_scrollback(&self, idx: usize) {
+  fn pipe_scrollback(&mut self, idx: usize) {
     if let Some(s) = self.windows[idx].session() {
       let text = s.term.grid().scrollback_text();
-      self.pipe_text(idx, &text);
+      self.pipe_text(idx, text);
     }
   }
 
@@ -486,25 +482,20 @@ impl App {
     clippy::disallowed_methods,
     reason = "configured pipe command is a user feature"
   )]
-  fn pipe_text(&self, idx: usize, text: &str) {
+  fn pipe_text(&mut self, idx: usize, text: String) {
     let argv = &self.config.shell_integration.pipe_command;
     let Some((program, args)) = argv.split_first() else {
       return;
     };
-    let session = self.windows[idx].session();
     let mut cmd = Command::new(program);
-    cmd
-      .args(args)
-      .stdin(Stdio::piped())
-      .stdout(Stdio::null())
-      .stderr(Stdio::null());
-    if let Some(cwd) = session.and_then(|s| s.term.cwd()) {
+    cmd.args(args);
+    if let Some(cwd) = self.windows[idx].session().and_then(|s| s.term.cwd()) {
       cmd.current_dir(cwd);
     }
-    if let Ok(mut child) = cmd.spawn()
-      && let Some(mut stdin) = child.stdin.take()
-    {
-      let _ = stdin.write_all(text.as_bytes());
+    let child = self.spawn_helper(&mut cmd, "pipe command", Stdio::piped());
+    // Write from a thread: a command that never reads would block the loop.
+    if let Some(mut stdin) = child.and_then(|c| c.stdin.take()) {
+      thread::spawn(move || stdin.write_all(text.as_bytes()));
     }
   }
 }

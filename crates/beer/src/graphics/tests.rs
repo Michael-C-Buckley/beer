@@ -1,9 +1,9 @@
-use std::io::Cursor;
+use std::{env, fs, io::Cursor, path::Path, process};
 
-use beer_protocols::codec::base64_encode;
+use beer_protocols::{codec::base64_encode, graphics::Medium};
 
 use super::{
-  decode::{check_size, read_limited},
+  decode::{check_size, is_safe_temp, read_limited, read_source},
   *,
 };
 
@@ -278,4 +278,36 @@ fn animate_selects_current_frame() {
     !g.is_animating(),
     "selecting a frame does not start playback"
   );
+}
+
+fn file_cmd(medium: Medium) -> GraphicsCommand {
+  GraphicsCommand {
+    medium,
+    ..Default::default()
+  }
+}
+
+#[test]
+fn file_transfer_refuses_a_fifo() {
+  use rustix::fs::{CWD, FileType, Mode, mknodat};
+
+  let path = env::temp_dir().join(format!("beer-fifo-{}", process::id()));
+  mknodat(CWD, &path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)
+    .expect("make fifo");
+  // A plain open would block here until something writes to it.
+  let read = read_source(
+    &file_cmd(Medium::File),
+    path.to_str().expect("utf-8 path").as_bytes(),
+  );
+  let _ = fs::remove_file(&path);
+  assert!(read.is_err());
+}
+
+#[test]
+fn temp_files_must_be_in_a_temp_directory() {
+  assert!(is_safe_temp(Path::new("/tmp/tty-graphics-protocol-1")));
+  assert!(is_safe_temp(Path::new("/dev/shm/tty-graphics-protocol-1")));
+  // Whole path components only, and only with the marker.
+  assert!(!is_safe_temp(Path::new("/tmpfoo/tty-graphics-protocol-1")));
+  assert!(!is_safe_temp(Path::new("/tmp/image.png")));
 }

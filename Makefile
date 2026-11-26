@@ -1,6 +1,7 @@
 # - make            # build the release binary
 # - make install    # install under $(PREFIX), honouring $(DESTDIR)
 # - make uninstall
+# - make bench      # run the benchmarks, passing BENCH_ARGS to criterion
 #
 # Override PREFIX/DESTDIR as usual, e.g. `make install PREFIX=/usr DESTDIR=pkg`.
 
@@ -27,13 +28,19 @@ GENERATED := $(addprefix $(GENERATEDDIR)/completions/,$(COMPLETIONS)) \
              $(GENERATEDDIR)/man/beer.1
 XTASK := $(CARGO) run --quiet --locked --package xtask --
 
-.PHONY: all build generate man install install-bin install-man install-completions \
-        install-terminfo install-desktop install-doc uninstall clean
+.PHONY: all build bench generate man install install-bin install-man \
+        install-completions install-terminfo install-desktop install-doc \
+        uninstall clean
 
 all: build
 
 build: generate
 	$(CARGO) build --release --locked
+
+BENCH_ARGS ?=
+
+bench:
+	$(CARGO) bench --locked --package beer -- $(BENCH_ARGS)
 
 generate: $(GENERATED)
 

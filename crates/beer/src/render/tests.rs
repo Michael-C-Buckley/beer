@@ -369,10 +369,8 @@ fn single_cross_and_corner_geometry() {
 fn glyphs_overflow_only_into_a_free_neighbour() {
   use GlyphOverflow::{Always, Never, WhenFollowedBySpace};
   let blank = Cell::default();
-  let text = Cell {
-    c: 'x',
-    ..Cell::default()
-  };
+  let mut text = Cell::default();
+  text.c = 'x';
   assert_eq!(overflow_room(WhenFollowedBySpace, Some(&blank), true), 2);
   assert_eq!(overflow_room(WhenFollowedBySpace, Some(&blank), false), 1);
   assert_eq!(overflow_room(WhenFollowedBySpace, Some(&text), true), 1);

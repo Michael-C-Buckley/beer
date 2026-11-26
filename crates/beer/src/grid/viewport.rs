@@ -186,7 +186,13 @@ impl Grid {
   pub fn set_prompt_mark(&mut self, kind: PromptKind) {
     let y = self.cursor.y;
     if let Some(line) = self.lines.get_mut(y) {
-      line.prompt = Some(kind);
+      // `A` and `B` usually land on the same line, and jump_prompt looks
+      // for `A`.
+      if !(kind == PromptKind::CmdStart
+        && line.prompt == Some(PromptKind::PromptStart))
+      {
+        line.prompt = Some(kind);
+      }
     }
   }
 

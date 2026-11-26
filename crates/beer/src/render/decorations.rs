@@ -30,7 +30,7 @@ pub(super) fn draw_decorations(
     Color::Default => fg,
     other => theme.resolve(other, Plane::Fg, false),
   };
-  match cell.underline {
+  match cell.underline() {
     Underline::None => {},
     Underline::Single => canvas.hline(x0, uy, w, uc),
     Underline::Double => {

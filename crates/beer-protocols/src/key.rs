@@ -2,7 +2,35 @@
 //! terminal application expects, in both the legacy xterm/VT form and the kitty
 //! keyboard progressive-enhancement form.
 
-use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, Modifiers};
+pub use xkeysym::Keysym;
+
+/// A key decoded with the active layout and modifier state.
+#[derive(Clone, Debug)]
+pub struct KeyEvent {
+  /// Event timestamp in milliseconds, relative to the backend's clock.
+  pub time:     u32,
+  /// Physical key code, unaffected by layout and modifiers.
+  pub raw_code: u32,
+  /// Layout-resolved key symbol.
+  pub keysym:   Keysym,
+  /// Text produced by the key, if any.
+  pub utf8:     Option<String>,
+}
+
+/// Active keyboard modifiers, including toggled locks.
+#[derive(Clone, Copy, Debug, Default)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "modifier keys and locks are independent and may be active together"
+)]
+pub struct Modifiers {
+  pub ctrl:      bool,
+  pub alt:       bool,
+  pub shift:     bool,
+  pub caps_lock: bool,
+  pub logo:      bool,
+  pub num_lock:  bool,
+}
 
 /// Encode a key press into bytes for the PTY in the legacy xterm/VT form, or
 /// `None` if it produces no input. `app_cursor` selects the SS3 cursor-key form
@@ -508,8 +536,8 @@ mod tests {
   fn mods(ctrl: bool, shift: bool, alt: bool) -> Modifiers {
     Modifiers {
       ctrl,
-      shift,
       alt,
+      shift,
       ..NONE
     }
   }

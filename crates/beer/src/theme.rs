@@ -291,19 +291,28 @@ fn default_palette() -> [Rgb; 256] {
 pub fn parse_color(spec: &str) -> Option<Rgb> {
   if let Some(rest) = spec.strip_prefix("rgb:") {
     let mut it = rest.split('/');
+    // More than 4 digits would overflow the scaling below.
     let chan = |s: &str| -> Option<u8> {
+      if !(1..=4).contains(&s.len()) || !is_hex(s) {
+        return None;
+      }
       let v = u32::from_str_radix(s, 16).ok()?;
       let max = (1u32 << (4 * s.len() as u32)) - 1;
       Some((v * 255 / max) as u8)
     };
-    return Some(Rgb(chan(it.next()?)?, chan(it.next()?)?, chan(it.next()?)?));
+    let rgb = Rgb(chan(it.next()?)?, chan(it.next()?)?, chan(it.next()?)?);
+    return it.next().is_none().then_some(rgb);
   }
   let hex = spec.strip_prefix('#')?;
-  if hex.len() == 6 {
+  if hex.len() == 6 && is_hex(hex) {
     let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
     return Some(Rgb(byte(0)?, byte(2)?, byte(4)?));
   }
   None
+}
+
+fn is_hex(s: &str) -> bool {
+  s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -316,6 +325,18 @@ mod tests {
     assert_eq!(parse_color("rgb:ff/00/80"), Some(Rgb(255, 0, 128)));
     assert_eq!(parse_color("rgb:ffff/0000/8080"), Some(Rgb(255, 0, 128)));
     assert_eq!(parse_color("nope"), None);
+  }
+
+  #[test]
+  fn rejects_malformed_channels() {
+    // Used to divide by zero.
+    assert_eq!(parse_color("rgb:ffffffff/0/0"), None);
+    assert_eq!(parse_color("rgb:fffffff/0/0"), None);
+    assert_eq!(parse_color("rgb:/0/0"), None);
+    assert_eq!(parse_color("rgb:+f/0/0"), None);
+    assert_eq!(parse_color("rgb:f/0/0/0"), None);
+    assert_eq!(parse_color("rgb:f/0/0"), Some(Rgb(255, 0, 0)));
+    assert_eq!(parse_color("#aé123"), None);
   }
 
   #[test]

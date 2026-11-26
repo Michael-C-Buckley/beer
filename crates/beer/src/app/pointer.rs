@@ -88,7 +88,7 @@ impl App {
     let cell_h =
       f64::from(win.metrics.height) * 120.0 / f64::from(win.scale120);
     match event {
-      PointerEvent::Enter { x, y, .. } => {
+      PointerEvent::Enter { x, y } => {
         self.windows[idx].pointer_pos = (x, y);
         self.windows[idx].pointer_hidden = false;
         self.update_hover(ctx, idx);
@@ -118,7 +118,7 @@ impl App {
         }
         self.pointer_drag(ctx, idx);
       },
-      PointerEvent::Press { x, y, button, .. } => {
+      PointerEvent::Press { x, y, button } => {
         self.windows[idx].pointer_pos = (x, y);
         if self.on_tab_bar(idx, x, y) {
           self.windows[idx].bar_pressed = Some(button);
@@ -550,7 +550,7 @@ impl App {
   }
 
   fn maybe_open_clicked_link(
-    &self,
+    &mut self,
     idx: usize,
     pressed_link: Option<NonZeroU16>,
   ) {
@@ -560,11 +560,15 @@ impl App {
     if self.link_under_pointer(idx) != Some(pressed_link) {
       return;
     }
-    let uri = self.windows[idx]
-      .session()
-      .and_then(|session| session.term.grid().link_uri(pressed_link));
+    let uri = self.windows[idx].session().and_then(|session| {
+      session
+        .term
+        .grid()
+        .link_uri(pressed_link)
+        .map(str::to_owned)
+    });
     if let Some(uri) = uri {
-      self.open_url(uri);
+      self.open_url(&uri);
     }
   }
 

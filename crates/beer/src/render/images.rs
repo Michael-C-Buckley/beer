@@ -33,7 +33,7 @@ pub(super) fn draw_image_cells(
   z_filter: impl Fn(i32) -> bool,
 ) {
   for (x, cell) in cells.iter().take(cols).enumerate() {
-    let Some(r) = cell.image else { continue };
+    let Some(r) = cell.image() else { continue };
     let Some(p) = images.placement(r.image, r.placement) else {
       continue;
     };

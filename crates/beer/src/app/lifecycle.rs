@@ -16,7 +16,7 @@ impl App {
   pub fn new(
     config: Config,
     config_paths: Vec<PathBuf>,
-    server: bool,
+    ipc_instance: Option<String>,
     initial: ipc::OpenRequest,
   ) -> misstep::Result<Self> {
     // Validate the configured font at scale 1.0; other renderers are lazy.
@@ -31,7 +31,7 @@ impl App {
       &config.mouse_bindings,
       config.tabs.enabled,
     );
-    let resident = server && config.main.server_resident;
+    let resident = ipc_instance.is_some() && config.main.server_resident;
     Ok(Self {
       renderers,
       config,
@@ -50,7 +50,7 @@ impl App {
       clipboard: String::new(),
       primary_clip: String::new(),
       exit_code: 0,
-      server,
+      ipc_instance,
       resident,
       next_token: TOKEN_BASE,
       next_window: 1,
@@ -58,6 +58,8 @@ impl App {
       ipc_clients: HashMap::new(),
       ipc_listener: None,
       ipc_socket: None,
+      helpers: Vec::new(),
+      last_bell_spawn: None,
     })
   }
 

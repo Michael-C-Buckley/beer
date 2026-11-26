@@ -3,9 +3,7 @@
 
 use std::io::Write as _;
 
-use smithay_client_toolkit::seat::keyboard::Modifiers;
-
-use crate::style::MouseEncoding;
+use crate::{key::Modifiers, style::MouseEncoding};
 
 /// Encode a mouse event for the application. `button` is the base code (0/1/2
 /// for left/middle/right, 64/65 for wheel up/down); `x`/`y` are the 0-based

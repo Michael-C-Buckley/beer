@@ -8,8 +8,7 @@ description            = "Platform-neutral windowing contract for the beer termi
 readme                 = "README.md"
 
 [dependencies]
-beer-protocols.workspace         = true
-smithay-client-toolkit.workspace = true
+beer-protocols.workspace = true
 
 [lints]
 workspace = true

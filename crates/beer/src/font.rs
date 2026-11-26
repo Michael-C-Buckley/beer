@@ -10,7 +10,13 @@
 //! (`nearest_strike`), setting variable-font axes (`apply_variations`),
 //! emboldening outlines (`embolden_outline`), and reading fontconfig's hinting
 //! switch (`fontconfig_hinting`).
-use std::{collections::HashMap, fmt, fs, num::NonZeroUsize, path::PathBuf};
+use std::{
+  collections::HashMap,
+  fmt,
+  fs,
+  num::NonZeroUsize,
+  path::{Path, PathBuf},
+};
 
 use flub::Error;
 use fontconfig::{CharSet, Fontconfig, Pattern};
@@ -675,18 +681,16 @@ impl Fonts {
     Some(ShapedRun { face_idx, glyphs })
   }
 
-  /// Lazily build the `HarfBuzz` font for `face_idx` from the same file bytes
-  /// `FreeType` loaded. The bytes are leaked to `'static`: a face lives for the
-  /// process, and only the handful actually used to shape clusters allocate.
+  /// Lazily build the `HarfBuzz` font for `face_idx` from the same file
+  /// `FreeType` loaded. The blob owns a mapping of the file, so it goes away
+  /// with this `Fonts`.
   fn hb_font(
     &mut self,
     face_idx: usize,
   ) -> Option<&harfbuzz::Owned<harfbuzz::Font<'static>>> {
     if self.faces[face_idx].hb.is_none() {
       let entry = &self.faces[face_idx];
-      let bytes = fs::read(&entry.path).ok()?;
-      let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-      let face = harfbuzz::Face::from_bytes(leaked, entry.index);
+      let face = harfbuzz::Face::new(map_font(&entry.path)?, entry.index);
       let mut font = harfbuzz::Font::new(face);
       let scale = i32::try_from(self.size_px).unwrap_or(i32::MAX) * 64;
       font.set_scale(scale, scale);
@@ -824,6 +828,14 @@ impl Fonts {
     self.fallback_matches.put(c, idx);
     Ok(Some(idx))
   }
+}
+
+#[expect(unsafe_code, reason = "memory-mapping a font file")]
+fn map_font(path: &Path) -> Option<memmap2::Mmap> {
+  let file = fs::File::open(path).ok()?;
+  // SAFETY: font files are replaced on update, not rewritten in place, so the
+  // mapping stays valid. FreeType maps them the same way.
+  unsafe { memmap2::Mmap::map(&file) }.ok()
 }
 
 #[cfg(test)] mod tests;

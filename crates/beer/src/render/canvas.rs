@@ -4,19 +4,61 @@ use std::sync::LazyLock;
 
 use crate::{config::AlphaBlending, theme::Rgb};
 
-/// sRGB (8-bit) → linear-light `[0, 1]` lookup, for gamma-correct compositing.
+/// Table resolution. 4096 steps keep 8-bit results within one level of the
+/// exact curves.
+const STEPS: usize = 4096;
+
+/// The sRGB transfer curves as lookup tables, since linear blending runs them
+/// for every edge pixel of every glyph and `powf` is far too slow for that.
+struct Transfer {
+  /// sRGB byte to linear.
+  decode8: Box<[f32]>,
+  /// sRGB to linear, over `[0, 1]`.
+  decode:  Box<[f32]>,
+  /// Linear to sRGB, over `[0, 1]`.
+  encode:  Box<[f32]>,
+}
+
+// Plain arithmetic over mul_add here and in the blend below: without FMA in
+// the target features, mul_add measured about 15% slower per frame.
 #[expect(
   clippy::cast_precision_loss,
-  reason = "the fixed 8-bit sRGB lookup intentionally maps a bounded index to \
-            f32"
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  clippy::suboptimal_flops,
+  reason = "bounded table indices; mul_add is slower here"
 )]
-static SRGB_TO_LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
-  let mut t = [0f32; 256];
-  for (i, v) in t.iter_mut().enumerate() {
-    *v = srgb_to_linear_f(i as f32 / 255.0);
+impl Transfer {
+  fn new() -> Self {
+    let sample = |n: usize, f: fn(f32) -> f32| -> Box<[f32]> {
+      (0..=n).map(|i| f(i as f32 / n as f32)).collect()
+    };
+    Self {
+      decode8: sample(255, srgb_to_linear_f),
+      decode:  sample(STEPS, srgb_to_linear_f),
+      encode:  sample(STEPS, linear_to_srgb_f),
+    }
   }
-  t
-});
+
+  /// Nearest table index for `c`. NaN maps to 0.
+  fn step(c: f32) -> usize {
+    (c.clamp(0.0, 1.0) * STEPS as f32 + 0.5) as usize
+  }
+
+  fn decode(&self, c: f32) -> f32 {
+    self.decode[Self::step(c)]
+  }
+
+  fn encode(&self, c: f32) -> f32 {
+    self.encode[Self::step(c)]
+  }
+
+  fn encode8(&self, c: f32) -> u8 {
+    (self.encode(c) * 255.0 + 0.5) as u8
+  }
+}
+
+static TRANSFER: LazyLock<Transfer> = LazyLock::new(Transfer::new);
 
 /// sRGB transfer decode of a normalized `[0, 1]` channel to linear light.
 fn srgb_to_linear_f(c: f32) -> f32 {
@@ -38,19 +80,44 @@ fn linear_to_srgb_f(c: f32) -> f32 {
   }
 }
 
-/// Encode a linear channel to an 8-bit sRGB value.
-#[expect(
-  clippy::cast_possible_truncation,
-  clippy::cast_sign_loss,
-  reason = "the channel is clamped to the complete u8 range before encoding"
-)]
-fn linear_to_srgb(c: f32) -> u8 {
-  (linear_to_srgb_f(c) * 255.0).round().clamp(0.0, 255.0) as u8
+/// Rec. 709 relative luminance of a linear RGB triple.
+#[expect(clippy::suboptimal_flops, reason = "mul_add is slower here")]
+fn luminance(rgb: [f32; 3]) -> f32 {
+  0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 }
 
-/// Rec. 709 relative luminance of a linear RGB triple.
-fn luminance(rgb: [f32; 3]) -> f32 {
-  0.0722f32.mul_add(rgb[2], 0.7152f32.mul_add(rgb[1], 0.2126 * rgb[0]))
+/// Blend `fg` at `coverage` over `dst` in linear light. With `corrected`, the
+/// coverage is remapped so the blended luminance matches what gamma-space
+/// (native) blending would give, preserving perceived stroke weight while
+/// keeping colour edges clean.
+#[expect(clippy::suboptimal_flops, reason = "mul_add is slower here")]
+fn linear_blend(fg: Rgb, dst: Rgb, coverage: u8, corrected: bool) -> Rgb {
+  let t = &*TRANSFER;
+  let lut = &t.decode8;
+  let lin = |c: Rgb| [lut[c.0 as usize], lut[c.1 as usize], lut[c.2 as usize]];
+  let (foreground, destination) = (lin(fg), lin(dst));
+  let cov = f32::from(coverage) / 255.0;
+  let alpha = if corrected {
+    let foreground_luminance = luminance(foreground);
+    let background_luminance = luminance(destination);
+    if (foreground_luminance - background_luminance).abs() < 1e-6 {
+      cov
+    } else {
+      let target = t.decode(
+        t.encode(background_luminance) * (1.0 - cov)
+          + t.encode(foreground_luminance) * cov,
+      );
+      ((target - background_luminance)
+        / (foreground_luminance - background_luminance))
+        .clamp(0.0, 1.0)
+    }
+  } else {
+    cov
+  };
+  let out = |c: usize| {
+    t.encode8(destination[c] * (1.0 - alpha) + foreground[c] * alpha)
+  };
+  Rgb(out(0), out(1), out(2))
 }
 
 /// A mutable view over a BGRA pixel buffer.
@@ -134,63 +201,29 @@ impl Canvas<'_> {
     fg: Rgb,
     coverage: u8,
   ) {
-    let Some(pixel_index) = self.index(pixel_x, pixel_y) else {
+    let Some(i) = self.index(pixel_x, pixel_y) else {
       return;
     };
-    match self.blend {
-      AlphaBlending::Native => {
-        let a = u32::from(coverage);
-        let premultiply = |channel: u8| (u32::from(channel) * a / 255) as u8;
-        self.over_at(pixel_index, [
-          premultiply(fg.2),
-          premultiply(fg.1),
-          premultiply(fg.0),
-          coverage,
-        ]);
-      },
-      AlphaBlending::Linear | AlphaBlending::LinearCorrected => {
-        let lut = &*SRGB_TO_LINEAR;
-        // Foreground and destination in linear light.
-        let foreground =
-          [lut[fg.0 as usize], lut[fg.1 as usize], lut[fg.2 as usize]];
-        let destination = [
-          lut[self.pixels[pixel_index + 2] as usize],
-          lut[self.pixels[pixel_index + 1] as usize],
-          lut[self.pixels[pixel_index] as usize],
-        ];
-        let cov = f32::from(coverage) / 255.0;
-        // Linear-corrected remaps the coverage so the blended luminance matches
-        // what gamma-space (Native) blending would give, preserving perceived
-        // stroke weight while keeping colour edges clean.
-        let alpha = if self.blend == AlphaBlending::LinearCorrected {
-          let foreground_luminance = luminance(foreground);
-          let background_luminance = luminance(destination);
-          if (foreground_luminance - background_luminance).abs() < 1e-6 {
-            cov
-          } else {
-            let target =
-              srgb_to_linear_f(linear_to_srgb_f(background_luminance).mul_add(
-                1.0 - cov,
-                linear_to_srgb_f(foreground_luminance) * cov,
-              ));
-            ((target - background_luminance)
-              / (foreground_luminance - background_luminance))
-              .clamp(0.0, 1.0)
-          }
-        } else {
-          cov
-        };
-        let out = |fc: f32, dc: f32| {
-          linear_to_srgb(dc.mul_add(1.0 - alpha, fc * alpha))
-        };
-        self.pixels[pixel_index] = out(foreground[2], destination[2]);
-        self.pixels[pixel_index + 1] = out(foreground[1], destination[1]);
-        self.pixels[pixel_index + 2] = out(foreground[0], destination[0]);
-      },
+    // Every mode gives the plain foreground at full coverage.
+    if coverage == 0xFF {
+      self.pixels[i..i + 4].copy_from_slice(&[fg.2, fg.1, fg.0, 0xFF]);
+      return;
     }
-    if self.blend != AlphaBlending::Native {
-      self.pixels[pixel_index + 3] = 0xFF;
+    if self.blend == AlphaBlending::Native {
+      let a = u32::from(coverage);
+      let premultiply = |channel: u8| (u32::from(channel) * a / 255) as u8;
+      self.over_at(i, [
+        premultiply(fg.2),
+        premultiply(fg.1),
+        premultiply(fg.0),
+        coverage,
+      ]);
+      return;
     }
+    let corrected = self.blend == AlphaBlending::LinearCorrected;
+    let dst = Rgb(self.pixels[i + 2], self.pixels[i + 1], self.pixels[i]);
+    let out = linear_blend(fg, dst, coverage, corrected);
+    self.pixels[i..i + 4].copy_from_slice(&[out.2, out.1, out.0, 0xFF]);
   }
 
   /// Alpha-blend `fg` over the destination with independent per-subpixel
@@ -301,5 +334,33 @@ impl Canvas<'_> {
   pub(super) fn over(&mut self, x: i32, y: i32, src: &[u8]) {
     let Some(i) = self.index(x, y) else { return };
     self.over_at(i, [src[0], src[1], src[2], src[3]]);
+  }
+}
+
+#[cfg(test)]
+#[expect(
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  clippy::cast_precision_loss,
+  reason = "sampling bounded test points across [0, 1]"
+)]
+mod tests {
+  use super::{TRANSFER, linear_to_srgb_f, srgb_to_linear_f};
+
+  #[test]
+  fn transfer_tables_match_the_curves() {
+    let t = &*TRANSFER;
+    for i in 0..=100_000 {
+      let x = i as f32 / 100_000.0;
+      let exact = (linear_to_srgb_f(x) * 255.0).round() as u8;
+      assert!(
+        t.encode8(x).abs_diff(exact) <= 1,
+        "encode {x}: {} vs {exact}",
+        t.encode8(x)
+      );
+      assert!((t.decode(x) - srgb_to_linear_f(x)).abs() < 1.0 / 1024.0);
+    }
+    assert_eq!(t.encode8(f32::NAN), 0);
+    assert_eq!(t.encode8(2.0), 255);
   }
 }

@@ -124,6 +124,10 @@ By default, Beer reads `beer.toml` from `$XDG_CONFIG_HOME/beer/` (or
 files from its `beer.d/` subdirectory in filename order. Later files override
 earlier settings. Drop-ins load even without `beer.toml`.
 
+Before that, Beer loads the same files from `beer/` under each directory in
+`$XDG_CONFIG_DIRS` (`/etc/xdg` if unset or empty), the last directory first,
+so a system-wide configuration sits beneath the user's.
+
 Paths supplied through `BEER_CONFIG` (colon-separated) or `--config`
 (repeatable) bypass both default locations. Beer loads `BEER_CONFIG` paths
 before `--config` paths. Settings not supplied by the loaded files use their
@@ -180,6 +184,24 @@ $ cargo deny check
 # Verify the Nix package.
 $ nix build
 ```
+
+### Benchmarks
+
+`benches/vt.rs` measures how fast output gets into the grid, and
+`benches/render.rs` how long a full repaint and font loading take. The render
+benchmarks need a `monospace` font.
+
+```sh
+# Run them all, or pick one and filter.
+$ cargo bench -p beer
+$ cargo bench -p beer --bench vt -- feed/
+
+# Compare a change against a saved run.
+$ cargo bench -p beer -- --save-baseline main
+$ cargo bench -p beer -- --baseline main
+```
+
+Results move with CPU frequency, so only compare runs made back to back.
 
 The application crate has internal modules for the PTY, VT model, grid, font
 pipeline, renderer, configuration, and graphics; platform integration lives in

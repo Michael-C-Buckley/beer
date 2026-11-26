@@ -16,6 +16,7 @@ use super::{
   SYNC_TIMEOUT_MS,
   Session,
   Tab,
+  WinState,
   cursor_shape_from,
   logical_at,
   phys_at,
@@ -230,8 +231,11 @@ impl App {
   ) {
     let mut code = 0u8;
     if let Some(session) = self.windows[widx].tabs[tidx].session.as_mut() {
-      match session.pty.wait() {
-        Ok(status) => code = status_code(status),
+      // A hangup doesn't mean the shell has exited, so don't block on it.
+      // Dropping the `Pty` kills it if it's still around.
+      match session.pty.try_wait() {
+        Ok(Some(status)) => code = status_code(status),
+        Ok(None) => {},
         Err(err) => tracing::warn!("reap shell: {err}"),
       }
     }
@@ -258,7 +262,10 @@ impl App {
       self.windows[widx].needs_draw = true;
       return;
     }
-    if self.windows.len() == 1 && self.windows[widx].tabs.len() == 1 {
+    if self.exit_code == 0
+      && self.windows.len() == 1
+      && self.windows[widx].tabs.len() == 1
+    {
       self.exit_code = code;
     }
     self.drop_tab(ctx, widx, tidx, code);
@@ -295,6 +302,7 @@ impl App {
         self.finish_child(ctx, widx, tidx, code);
       }
     }
+    self.reap_helpers();
   }
 
   /// After feeding parsed output: send replies, sync title, apply OSC 52 /
@@ -415,6 +423,19 @@ impl App {
   /// Tear a window down: release every tab's sources and remove it; exit when
   /// the last window closes unless this is a resident server.
   pub(super) fn close(&mut self, ctx: &mut dyn WindowCtx, id: WindowId) {
+    self.close_with_status(ctx, id, None);
+  }
+
+  pub(super) fn close_failed(&mut self, ctx: &mut dyn WindowCtx, id: WindowId) {
+    self.close_with_status(ctx, id, Some(1));
+  }
+
+  fn close_with_status(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    id: WindowId,
+    failure: Option<u8>,
+  ) {
     let Some(idx) = self.win_index(id) else {
       return;
     };
@@ -429,23 +450,33 @@ impl App {
       ctx.unwatch(tok);
       ctx.cancel_timer(tok);
     }
-    // Only the launch tab can be held, and it need not be the one on screen.
-    if self.windows.len() == 1
+    if let Some(code) = failure {
+      if !self.resident {
+        // Preserve the failure even if other windows are still open.
+        self.exit_code = code;
+      }
+    } else if self.exit_code == 0
+      && self.windows.len() == 1
       && let Some(code) =
         self.windows[idx].tabs.iter().find_map(|t| t.held_exit)
     {
       self.exit_code = code;
     }
-    let win = self.windows.remove(idx);
-    self.drop_unused_font_size(win.font_size);
-    for tab in win.tabs {
-      let code = tab.held_exit.unwrap_or(0);
+    let WinState {
+      font_size, tabs, ..
+    } = self.windows.remove(idx);
+    self.drop_unused_font_size(font_size);
+    for tab in tabs {
+      let code = failure.or(tab.held_exit).unwrap_or(0);
       release_tab(ctx, tab, code);
     }
     self.update_activity_timers(ctx);
     ctx.close_window(id);
     if self.windows.is_empty() {
-      if !self.resident {
+      if self.resident {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        trim_idle_heap();
+      } else {
         ctx.exit(self.exit_code);
       }
     } else if self.focused >= self.windows.len() {
@@ -653,4 +684,15 @@ fn release_tab(ctx: &mut dyn WindowCtx, mut tab: Tab, code: u8) {
   if let Some(client) = tab.client.take() {
     ipc::send_exit(client, code);
   }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[expect(unsafe_code, reason = "glibc's thread-safe allocator trim API")]
+fn trim_idle_heap() {
+  use libc::malloc_trim;
+
+  // Scrollback rows and image buffers are gone, but glibc can keep their
+  // pages resident. Trim only when the server has no windows to service.
+  // SAFETY: The argument is a byte count; live allocations remain valid.
+  unsafe { malloc_trim(0) };
 }

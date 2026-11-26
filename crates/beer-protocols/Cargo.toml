@@ -8,9 +8,7 @@ license.workspace      = true
 readme                 = true
 
 [dependencies]
-# Provides the keyboard vocabulary (Keysym, Modifiers, KeyEvent) the key
-# encoder consumes.
-smithay-client-toolkit.workspace = true
+xkeysym.workspace = true
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = [ "cargo_bench_support" ] }

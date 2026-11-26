@@ -7,20 +7,20 @@
 
 use std::{
   collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+  fmt,
   fs,
-  mem,
   num::NonZeroU16,
   os::unix::{
     net::{UnixListener, UnixStream},
     process::ExitStatusExt as _,
   },
   path::PathBuf,
-  process::{Command, ExitStatus, Stdio},
-  time::Instant,
+  process::{Child, Command, ExitStatus, Stdio},
+  time::{Duration, Instant},
 };
 
 use beer_protocols::codec;
-use beer_window::{Modifiers, PointerButton, WindowCtx, WindowId};
+use beer_window::{ImeEdit, Modifiers, PointerButton, WindowCtx, WindowId};
 
 use crate::{
   bindings::Bindings,
@@ -28,7 +28,7 @@ use crate::{
   font::{CellMetrics, FontOptions, Fonts},
   grid::{Cell, CursorShape, Flags, Grid, UrlHit},
   ipc,
-  pty::Pty,
+  pty::{self, Pty},
   render::{BarLayout, Renderer, TabLabel},
   vt::{ClipboardOp, Notification, ResizeReport, Term},
 };
@@ -54,6 +54,10 @@ const RAPID_BLINK_MS: u64 = 250;
 const FLASH_MS: u64 = 60;
 /// Autoscroll step period while dragging past an edge.
 const AUTOSCROLL_MS: u64 = 40;
+/// Helper processes allowed to run at once.
+const MAX_HELPERS: usize = 64;
+/// Run the bell command at most this often.
+const BELL_COMMAND_INTERVAL: Duration = Duration::from_millis(250);
 /// Pause before reflowing after a live resize configure.
 const RESIZE_REFLOW_MS: u64 = 150;
 /// Output this soon after a resize is the shell redrawing for SIGWINCH, so it
@@ -143,38 +147,34 @@ struct RowSnap {
   reason = "independent per-session mode flags"
 )]
 struct Tab {
-  session:             Option<Session>,
-  pending_cwd:         Option<PathBuf>,
-  pending_env:         Vec<(String, String)>,
-  pending_command:     Vec<String>,
-  hold:                bool,
-  held_exit:           Option<u8>,
-  client:              Option<UnixStream>,
-  title:               Option<String>,
+  session:         Option<Session>,
+  pending_cwd:     Option<PathBuf>,
+  pending_env:     Vec<(String, String)>,
+  pending_command: Vec<String>,
+  hold:            bool,
+  held_exit:       Option<u8>,
+  client:          Option<UnixStream>,
+  title:           Option<String>,
   /// Source tokens (into the backend loop) owned by this tab.
-  pty_token:           u64,
-  flash_token:         Option<u64>,
-  sync_token:          Option<u64>,
-  pending_resize:      Option<GridSize>,
-  flashing:            bool,
+  pty_token:       u64,
+  flash_token:     Option<u64>,
+  sync_token:      Option<u64>,
+  pending_resize:  Option<GridSize>,
+  flashing:        bool,
   /// Awaiting y/n confirmation to close a tab or window with a running job.
-  confirm_close:       Option<ConfirmClose>,
-  searching:           bool,
-  url_mode:            bool,
-  url_copy:            bool,
-  url_hits:            Vec<UrlHit>,
-  url_labels:          Vec<String>,
-  url_input:           String,
-  unicode_input:       Option<String>,
-  preedit:             String,
-  ime_preedit_pending: String,
-  ime_commit_pending:  String,
-  /// Bytes the IME asked to delete before/after the cursor, applied on Done.
-  ime_delete_pending:  (u32, u32),
+  confirm_close:   Option<ConfirmClose>,
+  searching:       bool,
+  url_mode:        bool,
+  url_copy:        bool,
+  url_hits:        Vec<UrlHit>,
+  url_labels:      Vec<String>,
+  url_input:       String,
+  unicode_input:   Option<String>,
+  preedit:         String,
   /// Output arrived while this tab was in the background.
-  unseen_output:       bool,
-  resized_at:          Option<Instant>,
-  activity:            Activity,
+  unseen_output:   bool,
+  resized_at:      Option<Instant>,
+  activity:        Activity,
 }
 
 impl Tab {
@@ -209,9 +209,6 @@ impl Tab {
       url_input: String::new(),
       unicode_input: None,
       preedit: String::new(),
-      ime_preedit_pending: String::new(),
-      ime_commit_pending: String::new(),
-      ime_delete_pending: (0, 0),
       unseen_output: false,
       resized_at: None,
       activity: Activity::Idle,
@@ -391,7 +388,7 @@ pub struct App {
   clipboard:       String,
   primary_clip:    String,
   exit_code:       u8,
-  server:          bool,
+  ipc_instance:    Option<String>,
   resident:        bool,
   /// Monotonic token allocator for per-window/per-client sources.
   next_token:      u64,
@@ -404,6 +401,20 @@ pub struct App {
   /// Path of the bound daemon socket, unlinked on shutdown so a later server
   /// can bind the same path.
   ipc_socket:      Option<PathBuf>,
+  /// URL opener, bell, notify and pipe commands, reaped on SIGCHLD.
+  helpers:         Vec<Child>,
+  last_bell_spawn: Option<Instant>,
+}
+
+impl fmt::Debug for App {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("App")
+      .field("windows", &self.windows.len())
+      .field("renderers", &self.renderers.len())
+      .field("resident", &self.resident)
+      .field("helpers", &self.helpers.len())
+      .finish_non_exhaustive()
+  }
 }
 
 impl Drop for App {
@@ -673,17 +684,15 @@ impl App {
     ctx.set_ime_cursor(w.id, x, y, cw, ch);
   }
 
-  fn ime_done(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
-    let (commit, delete) = {
-      let tab = self.windows[idx].tab_mut();
-      let commit = mem::take(&mut tab.ime_commit_pending);
-      let delete = mem::take(&mut tab.ime_delete_pending);
-      tab.preedit = mem::take(&mut tab.ime_preedit_pending);
-      (commit, delete)
-    };
+  fn ime_edit(&mut self, ctx: &mut dyn WindowCtx, idx: usize, edit: ImeEdit) {
+    self.windows[idx].tab_mut().preedit = edit.preedit.unwrap_or_default();
     // The protocol applies the surrounding-text deletion before the commit.
-    self.ime_delete_surrounding(ctx, idx, delete);
-    if !commit.is_empty() {
+    if let Some(delete) = edit.delete {
+      self.ime_delete_surrounding(ctx, idx, delete);
+    }
+    if let Some(commit) = edit.commit
+      && !commit.is_empty()
+    {
       self.send_to_shell(ctx, idx, commit.as_bytes());
     }
     self.windows[idx].needs_draw = true;
@@ -794,6 +803,36 @@ impl App {
     self.windows[idx].needs_draw = true;
   }
 
+  pub(super) fn spawn_helper(
+    &mut self,
+    cmd: &mut Command,
+    what: &str,
+    stdin: Stdio,
+  ) -> Option<&mut Child> {
+    self.reap_helpers();
+    if self.helpers.len() >= MAX_HELPERS {
+      tracing::warn!("{what}: {MAX_HELPERS} helpers still running; skipped");
+      return None;
+    }
+    cmd.stdin(stdin).stdout(Stdio::null()).stderr(Stdio::null());
+    match pty::spawn_helper(cmd) {
+      Ok(child) => {
+        self.helpers.push(child);
+        self.helpers.last_mut()
+      },
+      Err(err) => {
+        tracing::warn!("{what}: {err}");
+        None
+      },
+    }
+  }
+
+  pub(super) fn reap_helpers(&mut self) {
+    self
+      .helpers
+      .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+  }
+
   /// Ring the bell for one tab. Only the tab on screen flashes.
   #[expect(
     clippy::disallowed_methods,
@@ -803,13 +842,16 @@ impl App {
     if self.config.bell.visual && self.windows[widx].active == tidx {
       self.start_flash(ctx, widx);
     }
-    if let Some((program, args)) = self.config.bell.command.split_first() {
-      let _ = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    // `yes $'\a'` must not fork a process per byte.
+    let due = self
+      .last_bell_spawn
+      .is_none_or(|last| last.elapsed() >= BELL_COMMAND_INTERVAL);
+    if due && let Some((program, args)) = self.config.bell.command.split_first()
+    {
+      self.last_bell_spawn = Some(Instant::now());
+      let mut cmd = Command::new(program);
+      cmd.args(args);
+      self.spawn_helper(&mut cmd, "bell command", Stdio::null());
     }
     if self.config.bell.urgent && !self.windows[widx].focused {
       ctx.request_attention(self.windows[widx].id);
@@ -831,7 +873,12 @@ impl App {
     clippy::disallowed_methods,
     reason = "configured notifier is a user feature"
   )]
-  fn send_notification(&self, widx: usize, tidx: usize, note: &Notification) {
+  fn send_notification(
+    &mut self,
+    widx: usize,
+    tidx: usize,
+    note: &Notification,
+  ) {
     let Some((program, args)) = self.config.notify.command.split_first() else {
       return;
     };
@@ -840,14 +887,9 @@ impl App {
       .clone()
       .or_else(|| self.windows[widx].tabs[tidx].title.clone())
       .unwrap_or_else(|| "beer".to_string());
-    let _ = Command::new(program)
-      .args(args)
-      .arg(title)
-      .arg(&note.body)
-      .stdin(Stdio::null())
-      .stdout(Stdio::null())
-      .stderr(Stdio::null())
-      .spawn();
+    let mut cmd = Command::new(program);
+    cmd.args(args).arg(title).arg(&note.body);
+    self.spawn_helper(&mut cmd, "notify command", Stdio::null());
   }
 
   fn build_renderer(

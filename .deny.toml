@@ -34,9 +34,7 @@ deny = [
   { crate = "anyhow", reason = "Use misstep for error handling." },
   { crate = "color-eyre", reason = "Use misstep for error handling and reporting." },
   { crate = "eyre", reason = "Use misstep for error handling and reporting." },
-  { crate = "thiserror", wrappers = [
-    "smithay-client-toolkit",
-  ], reason = "Use flub for error type definitions." },
+  { crate = "thiserror", reason = "Use flub for error type definitions." },
 
   { crate = "time", reason = "Use jiff for date and time handling." },
   { crate = "chrono", reason = "Use jiff for date and time handling." },

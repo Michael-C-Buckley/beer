@@ -770,6 +770,8 @@ fn height_resize_rejoins_history_after_alternate_screen_widens() {
 fn reflow_moves_styled_graphemes_across_history_boundary() {
   let mut g = Grid::new(4, 2);
   g.pen.fg = Color::Rgb(1, 2, 3);
+  g.pen.flags.insert(Flags::ITALIC);
+  g.pen.set_underline(Underline::Curly);
   g.set_prompt_mark(PromptKind::OutputStart);
   for c in "e\u{301}abcdefghi".chars() {
     g.print(c);
@@ -787,7 +789,12 @@ fn reflow_moves_styled_graphemes_across_history_boundary() {
       .iter()
       .chain(&g.lines)
       .flat_map(|line| &line.cells)
-      .all(|cell| cell.c == ' ' || cell.fg == Color::Rgb(1, 2, 3))
+      .filter(|cell| cell.c != ' ')
+      .all(|cell| {
+        cell.fg == Color::Rgb(1, 2, 3)
+          && cell.flags.contains(Flags::ITALIC)
+          && cell.underline() == Underline::Curly
+      })
   );
   g.resize(12, 2);
   assert_eq!(g.visible_text(), "e\u{301}abcdefghi");

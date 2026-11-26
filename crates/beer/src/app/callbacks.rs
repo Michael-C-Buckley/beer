@@ -25,8 +25,8 @@ use crate::ipc;
 
 impl WindowApp for App {
   fn start(&mut self, ctx: &mut dyn WindowCtx) {
-    if self.server {
-      match ipc::bind_listener() {
+    if let Some(instance) = self.ipc_instance.as_deref() {
+      match ipc::bind_listener(instance) {
         Ok((listener, path)) => {
           let _ = listener.set_nonblocking(true);
           ctx.watch_readable(listener.as_raw_fd(), IPC_LISTEN_TOKEN);
@@ -87,6 +87,7 @@ impl WindowApp for App {
     if activated {
       self.focused = idx;
     }
+    self.sync_idle_inhibit(ctx, idx);
     let unspawned: Vec<usize> = self.windows[idx]
       .tabs
       .iter()
@@ -143,6 +144,7 @@ impl WindowApp for App {
     } else {
       self.windows[idx].keys_down.clear();
     }
+    self.sync_idle_inhibit(ctx, idx);
     self.report_focus(ctx, idx, focused);
     self.windows[idx].needs_draw = true;
     self.flush_redraw(ctx);
@@ -201,26 +203,11 @@ impl WindowApp for App {
     match event {
       ImeEvent::Enable => self.ime_set_cursor(ctx, idx),
       ImeEvent::Disable => {
-        let tab = self.windows[idx].tab_mut();
-        tab.preedit.clear();
-        tab.ime_preedit_pending.clear();
-        tab.ime_commit_pending.clear();
-        tab.ime_delete_pending = (0, 0);
-        self.windows[idx].needs_draw = true;
+        let window = &mut self.windows[idx];
+        window.tab_mut().preedit.clear();
+        window.needs_draw = true;
       },
-      ImeEvent::Preedit(text) => {
-        self.windows[idx].tab_mut().ime_preedit_pending = text;
-      },
-      ImeEvent::Commit(text) => {
-        self.windows[idx]
-          .tab_mut()
-          .ime_commit_pending
-          .push_str(&text);
-      },
-      ImeEvent::DeleteSurrounding { before, after } => {
-        self.windows[idx].tab_mut().ime_delete_pending = (before, after);
-      },
-      ImeEvent::Done => self.ime_done(ctx, idx),
+      ImeEvent::Edit(edit) => self.ime_edit(ctx, idx, edit),
     }
     self.flush_redraw(ctx);
   }
@@ -262,15 +249,6 @@ impl WindowApp for App {
       self.paste_bytes(ctx, idx, data);
     }
     self.flush_redraw(ctx);
-  }
-
-  fn clipboard_text(&self, primary: bool) -> Option<String> {
-    let text = if primary {
-      &self.primary_clip
-    } else {
-      &self.clipboard
-    };
-    Some(text.clone())
   }
 
   fn on_readable(&mut self, ctx: &mut dyn WindowCtx, token: u64) {

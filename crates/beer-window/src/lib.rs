@@ -1,27 +1,21 @@
 //! Window/backend contract for the beer terminal.
 //!
 //! A backend (e.g. `beer-wayland`) owns the platform connection, event loop,
-//! surfaces, and shm buffers. It drives an [`App`] by translating native input
-//! and lifecycle events into `App` method calls, passing a [`WindowCtx`] the
-//! app uses to act on windows (present a frame, set the title, own the
-//! clipboard, open/close toplevels, watch file descriptors and arm timers).
+//! windows, and backing buffers. It drives an [`App`] by translating native
+//! input and lifecycle events into `App` method calls, passing a [`WindowCtx`]
+//! the app uses to act on windows (present a frame, set the title, own the
+//! clipboard, open/close windows, watch file descriptors and arm timers).
 //!
-//! The app never names a concrete Wayland object: input is delivered as compact
-//! [`PointerEvent`]/[`TouchEvent`]/[`ImeEvent`] values, and keyboard input
-//! reuses the xkb keysym vocabulary (`KeyEvent`/`Modifiers`) that the
-//! `beer-protocols` encoders already consume - that vocabulary is an input
-//! vocabulary already used by the Wayland backend.
+//! The app receives [`PointerEvent`], [`TouchEvent`], and [`ImeEvent`] values
+//! instead of native objects. Keyboard input uses the same [`KeyEvent`] and
+//! [`Modifiers`] as the `beer-protocols` encoders.
 //!
-//! Backend selection is a `beer`-level concern: it calls the chosen backend's
-//! `run(app, ...)` entry directly (cfg-selected once a second backend exists),
-//! so no generic backend framework is needed here. This crate is dependency
-//! inversion for the existing Wayland implementation, not a cross-platform
-//! promise.
+//! Backend selection belongs to `beer`, which calls the backend's entry point
+//! directly.
 
-use std::os::fd::RawFd;
+use std::{io, os::fd::RawFd};
 
-pub use beer_protocols::key::KeyKind;
-pub use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, Modifiers};
+pub use beer_protocols::key::{KeyEvent, KeyKind, Keysym, Modifiers};
 
 /// Stable per-window identifier, assigned by the backend and never reused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -30,7 +24,7 @@ pub struct WindowId(pub u64);
 /// Initial presentation for a new toplevel, chosen by the app from config.
 #[derive(Clone, Debug)]
 pub struct WindowOptions {
-  /// Wayland `app_id`.
+  /// Application identifier used for window grouping, icons, and rules.
   pub app_id:      String,
   /// Initial title, before any title escape overrides it.
   pub title:       String,
@@ -93,11 +87,9 @@ pub enum PointerEvent {
   /// The pointer entered the surface.
   Enter {
     /// Horizontal surface coordinate.
-    x:      f64,
+    x: f64,
     /// Vertical surface coordinate.
-    y:      f64,
-    /// Compositor serial for the enter event.
-    serial: u32,
+    y: f64,
   },
   /// The pointer left the surface.
   Leave,
@@ -116,8 +108,6 @@ pub enum PointerEvent {
     y:      f64,
     /// Pressed button.
     button: PointerButton,
-    /// Compositor serial for the press event.
-    serial: u32,
   },
   /// A pointer button was released.
   Release {
@@ -169,35 +159,33 @@ pub enum TouchEvent {
   Cancel,
 }
 
-/// IME (text-input) events forwarded from the compositor.
+/// Text input lifecycle and completed edits for a window.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ImeEvent {
   /// Begin receiving text-input events.
   Enable,
   /// Stop receiving text-input events.
   Disable,
-  /// Uncommitted preedit text to show inline at the cursor.
-  Preedit(String),
-  /// Committed text to send to the shell.
-  Commit(String),
-  /// The IME asks to delete `before`/`after` bytes around the cursor before the
-  /// commit is applied (part of the current transaction).
-  DeleteSurrounding {
-    /// Bytes to delete before the cursor.
-    before: u32,
-    /// Bytes to delete after the cursor.
-    after:  u32,
-  },
-  /// End of one text-input transaction; the app applies the batched preedit/
-  /// commit and reports its cursor rectangle.
-  Done,
+  /// Apply one completed text-input transaction.
+  Edit(ImeEdit),
+}
+
+/// A text-input transaction ready to apply as a unit.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ImeEdit {
+  /// Replace the inline preedit; `None` clears it.
+  pub preedit: Option<String>,
+  /// Committed text to insert.
+  pub commit:  Option<String>,
+  /// Bytes to delete before and after the cursor, before inserting `commit`.
+  pub delete:  Option<(u32, u32)>,
 }
 
 /// A physical-pixel frame buffer handed to the app to paint. `fresh` marks a
 /// newly allocated buffer whose margins are uninitialised (paint in full).
 #[derive(Debug)]
 pub struct Frame<'a> {
-  /// Mutable physical-pixel storage to paint.
+  /// Tightly packed BGRA bytes in row-major order.
   pub pixels: &'a mut [u8],
   /// Opaque id of the backing buffer, stable across reuse, so the app can key
   /// per-buffer damage snapshots to it.
@@ -229,17 +217,21 @@ pub trait WindowCtx {
   /// Request the compositor's attention on an urgent bell while unfocused.
   fn request_attention(&mut self, id: WindowId);
 
-  /// Acquire a physical-pixel buffer to paint, or `None` when every buffer is
-  /// still held by the compositor (a later release re-drives [`App::render`]).
+  /// Acquire a physical-pixel buffer to paint. `Ok(None)` means presentation
+  /// is temporarily blocked; the backend can render again when it unblocks.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the requested buffer cannot be created.
   fn acquire(
     &mut self,
     id: WindowId,
     phys_w: u32,
     phys_h: u32,
-  ) -> Option<Frame<'_>>;
-  /// Present the last acquired buffer of `id`: attach, present at the logical
-  /// size via a viewport, damage the `dirty` rows (or fully when `full`),
-  /// commit, and request a frame callback. `cell_h`/`pad_y` place row damage.
+  ) -> io::Result<Option<Frame<'_>>>;
+  /// Present the acquired buffer at the logical window size. `dirty` lists
+  /// changed grid rows, with physical coordinates `pad_y + row * cell_h`.
+  /// `full` marks the entire buffer as changed.
   fn present(
     &mut self,
     id: WindowId,
@@ -249,15 +241,13 @@ pub trait WindowCtx {
     pad_y: u32,
     full: bool,
   );
-  /// Ask the backend to call [`App::render`] for `id` when it is next able to
-  /// paint (no frame callback in flight).
+  /// Redraw requests may be coalesced before [`App::render`] runs.
   fn request_redraw(&mut self, id: WindowId);
 
   /// Report the IME candidate-window anchor rectangle, in logical pixels.
   fn set_ime_cursor(&mut self, id: WindowId, x: i32, y: i32, w: i32, h: i32);
 
-  /// Take ownership of the clipboard / primary selection, advertising `text`;
-  /// the backend serves reads by calling [`App::clipboard_text`].
+  /// Take ownership of the clipboard, advertising `text`.
   fn claim_clipboard(&mut self, text: String);
   /// Take ownership of the primary selection, advertising `text`.
   fn claim_primary(&mut self, text: String);
@@ -314,9 +304,8 @@ pub trait App {
   /// Handle a request to close a window.
   fn on_close(&mut self, ctx: &mut dyn WindowCtx, id: WindowId);
 
-  /// A key was pressed or auto-repeated (the compositor's repeat timer delivers
-  /// both through this path). The app distinguishes press from repeat via its
-  /// own held-key tracking, mapping to [`KeyKind`] for the encoders.
+  /// A key was pressed or auto-repeated. The app distinguishes the two through
+  /// held-key tracking and selects the corresponding [`KeyKind`].
   fn on_key(
     &mut self,
     ctx: &mut dyn WindowCtx,
@@ -360,10 +349,6 @@ pub trait App {
     data: &[u8],
     primary: bool,
   );
-  /// The text the app currently owns for the clipboard/primary, served to
-  /// other clients' paste requests.
-  fn clipboard_text(&self, primary: bool) -> Option<String>;
-
   /// A watched fd (pty master, IPC listener/client) became readable.
   fn on_readable(&mut self, ctx: &mut dyn WindowCtx, token: u64);
   /// A watched fd can accept more bytes without blocking.
