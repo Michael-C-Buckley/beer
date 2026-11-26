@@ -711,7 +711,7 @@ pub(super) fn rasterize_with(
     _ => (GlyphData::Mask(vec![0; cols * height]), cols),
   };
   // Fake bold by widening coverage one pixel to the right (colour glyphs are
-  // left alone - there is no such thing as a bold emoji).
+  // left alone; there is no such thing as a bold emoji).
   if bold != Embolden::None && !(outline_bold && bold == Embolden::Outline) {
     match &mut data {
       GlyphData::Mask(mask) => embolden(mask, width, height),
@@ -845,4 +845,82 @@ pub(super) fn expand_mono(
     }
   }
   out
+}
+
+/// Bilinearly sample a premultiplied BGRA image at fractional `(fx, fy)`.
+/// Premultiplied colour interpolates linearly, so this is correct to blend.
+#[expect(
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  reason = "sampling clamps coordinates and channels to bounded ranges"
+)]
+pub fn sample_bilinear(
+  bgra: &[u8],
+  w: i32,
+  h: i32,
+  fx: f32,
+  fy: f32,
+) -> [u8; 4] {
+  let x0f = fx.floor();
+  let y0f = fy.floor();
+  let (dx, dy) = (fx - x0f, fy - y0f);
+  let x0 = (x0f as i32).clamp(0, w - 1);
+  let y0 = (y0f as i32).clamp(0, h - 1);
+  let x1 = (x0 + 1).min(w - 1);
+  let y1 = (y0 + 1).min(h - 1);
+  let at =
+    |x: i32, y: i32, c: usize| f32::from(bgra[((y * w + x) * 4) as usize + c]);
+  let mut out = [0u8; 4];
+  for (c, o) in out.iter_mut().enumerate() {
+    let top = at(x0, y0, c) * (1.0 - dx) + at(x1, y0, c) * dx;
+    let bot = at(x0, y1, c) * (1.0 - dx) + at(x1, y1, c) * dx;
+    *o = (top * (1.0 - dy) + bot * dy).round().clamp(0.0, 255.0) as u8;
+  }
+  out
+}
+
+/// Scale a colour glyph's fixed strike to `target_h` pixels tall and
+/// proportionally wide, so the cached glyph blits without resampling.
+/// Non-colour glyphs and empty bitmaps pass through unchanged; the scaled
+/// glyph fills its cell (`left = 0`, `top = target_h`).
+#[expect(
+  clippy::cast_possible_truncation,
+  clippy::cast_possible_wrap,
+  clippy::cast_precision_loss,
+  clippy::cast_sign_loss,
+  reason = "sampling converts bounded glyph dimensions into pixel \
+            coordinates; dimensions are far below f32's exact range"
+)]
+pub(super) fn scale_color(glyph: Glyph, target_h: u32) -> Glyph {
+  let GlyphData::Color(bgra) = &glyph.data else {
+    return glyph;
+  };
+  let (gw, gh) = (glyph.width, glyph.height);
+  let src_len = usize::try_from(gw)
+    .unwrap_or(usize::MAX)
+    .saturating_mul(usize::try_from(gh).unwrap_or(usize::MAX))
+    .saturating_mul(4);
+  if gh == 0 || gh == target_h || bgra.len() != src_len {
+    return glyph;
+  }
+  let scale = target_h as f32 / gh as f32;
+  let target_w = ((gw as f32 * scale) as u32).max(1);
+  let mut out = vec![0u8; target_w as usize * target_h as usize * 4];
+  for ty in 0..target_h {
+    let sy = (ty as f32 + 0.5) / scale - 0.5;
+    for tx in 0..target_w {
+      let sx = (tx as f32 + 0.5) / scale - 0.5;
+      let px = sample_bilinear(bgra, gw as i32, gh as i32, sx, sy);
+      let o = (ty * target_w + tx) as usize * 4;
+      out[o..o + 4].copy_from_slice(&px);
+    }
+  }
+  Glyph {
+    left:   0,
+    top:    target_h as i32,
+    width:  target_w,
+    height: target_h,
+    data:   GlyphData::Color(out),
+    narrow: glyph.narrow,
+  }
 }

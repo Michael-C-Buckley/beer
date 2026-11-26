@@ -27,6 +27,7 @@ use unicode_width::UnicodeWidthChar;
 
 mod raster;
 
+pub use raster::sample_bilinear;
 use raster::{
   Embolden,
   Span,
@@ -41,6 +42,7 @@ use raster::{
   rasterize_index,
   rasterize_scaled,
   resolve_face,
+  scale_color,
   size_face,
   synth_flags,
 };
@@ -442,6 +444,9 @@ impl Fonts {
       let span = self.span(idx, cells);
       let glyph =
         rasterize(face, c, bold, synth_italic, lcd, self.hinting, span)?;
+      // Colour glyphs arrive at their font's native strike; scale them to
+      // the cell once here.
+      let glyph = scale_color(glyph, self.metrics.height);
       self.cache.put(key, glyph);
     }
     self.cache.get(&key).ok_or(FontError::CacheInvariant)
@@ -494,6 +499,7 @@ impl Fonts {
         self.hinting,
         span,
       )?;
+      let glyph = scale_color(glyph, self.metrics.height);
       self.gcache.put(key, glyph);
     }
     self.gcache.get(&key).ok_or(FontError::CacheInvariant)
@@ -537,8 +543,8 @@ impl Fonts {
   ///
   /// Scaled glyphs come from the text-sizing protocol (`OSC 66`); they are
   /// rare and transient, so they bypass the glyph cache. The scale is applied
-  /// as an outline transform, which leaves the face's configured pixel size -
-  /// and therefore the cell metrics every other glyph depends on - untouched.
+  /// as an outline transform, which leaves the face's configured pixel size,
+  /// and therefore the cell metrics every other glyph depends on, untouched.
   /// Embedded-bitmap (colour) glyphs ignore the transform; the caller scales
   /// those at blit time instead.
   pub fn glyph_scaled(
