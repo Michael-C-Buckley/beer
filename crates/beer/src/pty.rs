@@ -243,7 +243,15 @@ fn configure_shell_integration(shell: &OsStr, command: &mut Command) {
     command.args(["--init-command", FISH_INTEGRATION]);
     return;
   }
-  let Some(runtime) = env::var_os("XDG_RUNTIME_DIR") else {
+  // Install under the runtime directory the child will see, or else this
+  // process's; the child's forwarded environment is applied after this.
+  let Some(runtime) = command
+    .get_envs()
+    .find(|(key, _)| *key == "XDG_RUNTIME_DIR")
+    .and_then(|(_, value)| value)
+    .map(OsStr::to_os_string)
+    .or_else(|| env::var_os("XDG_RUNTIME_DIR"))
+  else {
     return;
   };
   let dir = Path::new(&runtime).join("beer-shell-integration");
@@ -412,6 +420,8 @@ fn login_argv0(shell: &OsStr) -> OsString {
   reason = "the regression test temporarily changes its thread signal mask"
 )]
 mod tests {
+  use std::time::{Duration, Instant};
+
   use super::*;
 
   #[test]
@@ -471,14 +481,13 @@ mod tests {
     assert_eq!(status.signal(), Some(libc::SIGINT));
   }
 
-  /// Run `false` in an interactive `shell` with the integration installed and
-  /// check the marks it prints. Skipped when `shell` isn't installed.
+  /// Run `false` in an interactive `shell` with the integration installed
+  /// and check the marks it prints. Skipped when `shell` isn't installed; the
+  /// fresh home and bounded drain keep the run off this checkout and the
+  /// suite (see [`drain_output`]).
   #[expect(clippy::disallowed_methods, reason = "the test runs a real shell")]
   fn check_integration(shell: &str) {
-    use std::{
-      io::{Read as _, Write as _},
-      process,
-    };
+    use std::{io::Write as _, process};
 
     let path = env::var_os("PATH").unwrap_or_default();
     let Some(program) = env::split_paths(&path)
@@ -497,13 +506,15 @@ mod tests {
       .env_clear()
       .env("HOME", &home)
       .env("PATH", &path)
-      .env("XDG_RUNTIME_DIR", &home);
+      .env("XDG_RUNTIME_DIR", &home)
+      .current_dir(&home);
     configure_shell_integration(program.as_os_str(), &mut cmd);
     // bash prints PS0 to stderr, so read both through one pipe to keep the
     // marks in order.
     let (mut reader, writer) = io::pipe().expect("pipe");
     let mut child = cmd
       .arg("-i")
+      .process_group(0)
       .stdin(Stdio::piped())
       .stdout(writer.try_clone().expect("dup pipe"))
       .stderr(writer)
@@ -513,16 +524,96 @@ mod tests {
     let mut stdin = child.stdin.take().expect("shell stdin");
     stdin.write_all(b"false\nexit\n").expect("write to shell");
     drop(stdin);
-    let mut out = String::new();
-    reader.read_to_string(&mut out).expect("read shell output");
-    child.wait().expect("wait for shell");
+    let out = match drain_output(&mut reader, &mut child, SHELL_DEADLINE) {
+      Ok(out) => out,
+      Err(partial) => {
+        panic!(
+          "{shell} integration did not finish within {SHELL_DEADLINE:?}; \
+           output so far: {partial:?}"
+        )
+      },
+    };
     let _ = fs::remove_dir_all(&home);
 
-    let a = out.find("\x1b]133;A\x1b\\").expect("prompt mark");
-    let c = out.find("\x1b]133;C\x1b\\").expect("output mark");
-    let d = out.find("\x1b]133;D;1\x1b\\").expect("exit status mark");
+    let a = out
+      .find("\x1b]133;A\x1b\\")
+      .unwrap_or_else(|| panic!("prompt mark: {out:?}"));
+    let c = out
+      .find("\x1b]133;C\x1b\\")
+      .unwrap_or_else(|| panic!("output mark: {out:?}"));
+    let d = out
+      .find("\x1b]133;D;1\x1b\\")
+      .unwrap_or_else(|| panic!("exit status mark: {out:?}"));
     assert!(a < c && c < d, "marks out of order: {out:?}");
     assert!(out.contains("\x1b]7;file://"), "no cwd report: {out:?}");
+  }
+
+  /// How long a spawned shell may take before its group is killed.
+  const SHELL_DEADLINE: Duration = Duration::from_secs(30);
+
+  /// Read the spawned shell's output until the pipe closes and reap it. The
+  /// pipe only closes once every process holding it has exited, and startup
+  /// files can fork holders, so poll in slices; at the deadline kill the
+  /// group and return what was read in `Err`.
+  fn drain_output(
+    reader: &mut io::PipeReader,
+    child: &mut Child,
+    timeout: Duration,
+  ) -> Result<String, String> {
+    use std::{io::Read as _, os::unix::io::AsRawFd as _};
+
+    let deadline = Instant::now() + timeout;
+
+    // SAFETY: the fcntl calls only change this pipe's own flags.
+    unsafe {
+      let fd = reader.as_raw_fd();
+      let flags = libc::fcntl(fd, libc::F_GETFL);
+      assert!(flags >= 0, "get pipe flags");
+      assert!(
+        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0,
+        "set pipe nonblocking"
+      );
+    }
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    // Set once the group is killed, bounding the read of what it left
+    // buffered in case a holder escaped the group.
+    let mut grace = None::<Instant>;
+    loop {
+      if grace.is_none() && Instant::now() >= deadline {
+        // SAFETY: the caller started the child with `process_group`, so the
+        // negative pid addresses its whole group, forked pipe-holders
+        // included.
+        unsafe {
+          libc::kill(-child.id().cast_signed(), libc::SIGKILL);
+        }
+        grace = Some(Instant::now() + Duration::from_millis(500));
+      }
+      if grace.is_some_and(|until| Instant::now() >= until) {
+        let _ = child.wait();
+        return Err(String::from_utf8_lossy(&out).into_owned());
+      }
+      let mut fds = [libc::pollfd {
+        fd:      reader.as_raw_fd(),
+        events:  libc::POLLIN,
+        revents: 0,
+      }];
+      // SAFETY: `fds` is one valid, initialized pollfd.
+      let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, 100) };
+      if ready <= 0 || fds[0].revents & (libc::POLLIN | libc::POLLHUP) == 0 {
+        continue;
+      }
+      match reader.read(&mut buf) {
+        Ok(0) => {
+          let text = String::from_utf8_lossy(&out).into_owned();
+          let _ = child.wait();
+          return if grace.is_some() { Err(text) } else { Ok(text) };
+        },
+        Ok(n) => out.extend_from_slice(&buf[..n]),
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {},
+        Err(err) => panic!("read shell output: {err}"),
+      }
+    }
   }
 
   #[test]
@@ -538,6 +629,54 @@ mod tests {
   #[test]
   fn fish_integration_marks_commands() {
     check_integration("fish");
+  }
+
+  #[test]
+  #[expect(clippy::disallowed_methods, reason = "the test runs a real shell")]
+  fn drain_bounded_by_a_forked_pipe_holder() {
+    use std::{path::Path, thread};
+
+    let path = env::var_os("PATH").unwrap_or_default();
+    let Some(shell) = env::split_paths(&path)
+      .map(|dir| dir.join("sh"))
+      .find(|p| p.is_file())
+    else {
+      return;
+    };
+    let (mut reader, writer) = io::pipe().expect("pipe");
+    let mut cmd = Command::new(&shell);
+    cmd
+      .arg0("sh")
+      .arg("-c")
+      .arg("sleep 300 & echo $$ $!; exec sleep 300")
+      .process_group(0)
+      .stdout(writer);
+    let mut child = cmd.spawn().expect("spawn sh");
+    let started = Instant::now();
+    let partial =
+      drain_output(&mut reader, &mut child, Duration::from_millis(500))
+        .expect_err("a forked pipe-holder must stop the drain");
+    assert!(
+      started.elapsed() < Duration::from_secs(5),
+      "drain must return within the bound"
+    );
+    // The group kill reached the shell and its forked sleeper.
+    let (leader, holder) = partial
+      .trim()
+      .split_once(' ')
+      .expect("shell and forked pid in output");
+    for pid in [&leader, &holder] {
+      for _ in 0..40 {
+        if !Path::new("/proc").join(pid).exists() {
+          break;
+        }
+        thread::sleep(Duration::from_millis(50));
+      }
+      assert!(
+        !Path::new("/proc").join(pid).exists(),
+        "pid {pid} survived the group kill"
+      );
+    }
   }
 
   #[test]
