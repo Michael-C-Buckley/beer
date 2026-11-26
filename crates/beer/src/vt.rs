@@ -25,7 +25,6 @@ use helpers::{
   rgb_tuple,
   set_pen_blink,
   set_reset,
-  sgr_report,
 };
 use vte::Params;
 
@@ -570,7 +569,7 @@ impl Term {
         let (top, bottom) = self.grid.scroll_region();
         Some(format!("{};{}r", top + 1, bottom + 1))
       },
-      b"m" => Some(format!("{}m", sgr_report(self.grid.pen()))),
+      b"m" => Some(format!("{}m", self.grid.pen().sgr_report())),
       _ => None,
     };
     match body {
