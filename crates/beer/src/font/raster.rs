@@ -1,6 +1,6 @@
 //! Face resolution, metric calculation, and glyph rasterization.
 
-use std::{ffi::CString, ptr};
+use std::{ffi::CString, path::PathBuf, ptr};
 
 use fontconfig::{
   FC_FAMILY,
@@ -26,7 +26,7 @@ use freetype::{
 use harfbuzz_rs_now as harfbuzz;
 
 use super::{CellMetrics, FaceEntry, FontError, Glyph, GlyphData, Style};
-use crate::config::Hinting;
+use crate::config::{Hinting, RenderStyle};
 pub(super) const fn is_join_control(c: char) -> bool {
   matches!(c as u32, 0x200C | 0x200D | 0xFE0E | 0xFE0F)
 }
@@ -250,21 +250,34 @@ pub(super) fn resolve_face(
   fontconfig: &Fontconfig,
   family: &str,
   style: Style,
-  size_px: u32,
+  size_px: f64,
   variations: &[(u32, f32)],
 ) -> Result<FaceEntry, FontError> {
   let font = fontconfig
     .find(family, Some(style.fontconfig_style()))
     .map_err(|_| FontError::NoFamily(family.to_owned()))?;
-  let index = font.index.unwrap_or(0);
-  let mut face = library
-    .new_face(&font.path, isize::try_from(index).unwrap_or(isize::MAX))?;
+  let index = font
+    .index
+    .map_or(0, |index| u32::try_from(index).unwrap_or(u32::MAX));
+  open_face(library, font.path, index, size_px, variations)
+}
+
+/// Load face `index` of the font file at `path`, sized and with `variations`.
+pub(super) fn open_face(
+  library: &Library,
+  path: PathBuf,
+  index: u32,
+  size_px: f64,
+  variations: &[(u32, f32)],
+) -> Result<FaceEntry, FontError> {
+  let mut face =
+    library.new_face(&path, isize::try_from(index).unwrap_or(isize::MAX))?;
   size_face(&face, size_px)?;
   apply_variations(library, &mut face, variations);
   Ok(FaceEntry {
     face,
-    path: font.path,
-    index: u32::try_from(index).unwrap_or(u32::MAX),
+    path,
+    index,
     hb: None,
   })
 }
@@ -279,13 +292,13 @@ pub(super) fn resolve_face(
 pub(super) fn fontconfig_hinting(
   fontconfig: &Fontconfig,
   family: &str,
-  size_px: u32,
+  size_px: f64,
 ) -> Option<Hinting> {
   let name = CString::new(family).ok()?;
   let mut pattern = Pattern::new(fontconfig).ok()?;
   pattern.add_string(FC_FAMILY, &name).ok()?;
   pattern
-    .add_integer(FC_PIXEL_SIZE, i32::try_from(size_px).ok()?)
+    .add_integer(FC_PIXEL_SIZE, i32::try_from(whole_px(size_px)).ok()?)
     .ok()?;
   let matched = pattern.font_match().ok()?;
   let mut enabled: fc_sys::FcBool = 1;
@@ -309,14 +322,35 @@ pub(super) fn fontconfig_hinting(
   }
 }
 
-/// Set a face to `size_px`. Scalable faces size directly; bitmap-strike faces
-/// (e.g. colour-emoji fonts) cannot, so select the nearest available strike and
-/// let the renderer scale its glyphs into the cell.
-pub(super) fn size_face(face: &Face, size_px: u32) -> Result<(), FontError> {
-  match face.set_pixel_sizes(0, size_px) {
+/// `px` in 26.6 fixed point.
+#[expect(
+  clippy::cast_possible_truncation,
+  reason = "font sizes are validated to at most 1000 pixels before scaling"
+)]
+pub(super) fn fixed_px(px: f64) -> i64 {
+  (px * 64.0).round() as i64
+}
+
+/// `px` rounded to whole pixels, for APIs that take an integer size.
+#[expect(
+  clippy::cast_possible_truncation,
+  clippy::cast_sign_loss,
+  reason = "font sizes are validated positive and at most 1000 pixels"
+)]
+pub(super) const fn whole_px(px: f64) -> u32 {
+  px.round().max(1.0) as u32
+}
+
+/// Set a face to `size_px`. Scalable faces size directly, keeping a fractional
+/// size; bitmap-strike faces (e.g. colour-emoji fonts) cannot, so select the
+/// nearest available strike and let the renderer scale its glyphs into the
+/// cell.
+pub(super) fn size_face(face: &Face, size_px: f64) -> Result<(), FontError> {
+  let size = isize::try_from(fixed_px(size_px)).unwrap_or(isize::MAX);
+  match face.set_char_size(0, size, 72, 72) {
     Ok(()) => Ok(()),
     Err(_) if face.has_fixed_sizes() => {
-      face.select_size(nearest_strike(face, size_px))?;
+      face.select_size(nearest_strike(face, whole_px(size_px)))?;
       Ok(())
     },
     Err(err) => Err(err.into()),
@@ -382,32 +416,64 @@ pub(super) fn cell_metrics(
   family: &str,
   lcd: bool,
   hinting: Hinting,
+  style: RenderStyle,
 ) -> Result<CellMetrics, FontError> {
   let metrics = face
     .size_metrics()
     .ok_or_else(|| FontError::NoMetrics(family.to_owned()))?;
-  // FreeType reports these in 26.6 fixed point. The TrueType driver rounds the
-  // size's ascender and descender to nearest, which can clip ink that reaches
-  // them, so scale the face's own values and round outward instead.
-  let (ascender, descender) = if face.is_scalable() {
+  // FreeType reports these in 26.6 fixed point, and the TrueType driver rounds
+  // the size's values to nearest, which can clip ink that reaches them. Scale
+  // the face's own values instead. Foot rounds the ascender and descender
+  // outward separately. Kitty rounds the ascender and the line height up once
+  // each, which drops the pixel of leading the separate rounding can add.
+  let (ascender, descender, line) = if face.is_scalable() {
     let scale = |v: i16| (i64::from(v) * metrics.y_scale + 0x8000) >> 16;
-    (scale(face.ascender()), scale(face.descender()))
+    (
+      scale(face.ascender()),
+      scale(face.descender()),
+      scale(face.height()),
+    )
   } else {
-    (metrics.ascender, metrics.descender)
+    (metrics.ascender, metrics.descender, metrics.height)
   };
   let ascender = (ascender + 63) >> 6;
-  let extent = (ascender - (descender >> 6)).max(metrics.height >> 6);
+  let flags = load_flags(lcd, hinting) - LoadFlag::RENDER;
+  let advance_of = |c: u8| -> Result<i64, FontError> {
+    let gid = face.get_char_index(usize::from(c)).unwrap_or(0);
+    face.load_glyph(gid, flags)?;
+    Ok((face.glyph().advance().x + 63) >> 6)
+  };
+  let (extent, advance) = match style {
+    // For a monospace face every advance is equal; measure one ASCII glyph.
+    // Unhinted advances stay fractional, so round up to keep glyphs inside.
+    RenderStyle::Foot => {
+      (
+        (ascender - (descender >> 6)).max(metrics.height >> 6),
+        advance_of(b'M')?,
+      )
+    },
+    // Kitty takes the widest printable ASCII advance, and grows the cell to
+    // hold an underscore that a buggy font draws below its descender, using
+    // the bitmap box FreeType presets when it loads an outline.
+    RenderStyle::Kitty => {
+      let widest = (32..127)
+        .filter_map(|c| advance_of(c).ok())
+        .max()
+        .unwrap_or(0);
+      advance_of(b'_')?;
+      let slot = face.glyph();
+      let top = i64::from(slot.bitmap_top());
+      let underscore = if top <= 0 || top < ascender {
+        ascender - top + i64::from(slot.bitmap().rows())
+      } else {
+        0
+      };
+      (((line + 63) >> 6).max(ascender).max(underscore), widest)
+    },
+  };
   let ascent = u32::try_from(ascender.max(1)).unwrap_or(u32::MAX);
   let height = u32::try_from(extent.max(1)).unwrap_or(u32::MAX);
-
-  // For a monospace face every advance is equal; measure one ASCII glyph.
-  // Unhinted advances stay fractional, so round up to keep glyphs inside.
-  face.load_char(
-    usize::try_from(u32::from('M')).unwrap_or(usize::MAX),
-    load_flags(lcd, hinting) - LoadFlag::RENDER,
-  )?;
-  let width = u32::try_from(((face.glyph().advance().x + 63) >> 6).max(1))
-    .unwrap_or(u32::MAX);
+  let width = u32::try_from(advance.max(1)).unwrap_or(u32::MAX);
 
   // Scale the face's underline thickness (font units) to pixels via the size's
   // y-scale: `FT_MulFix` gives 26.6 pixels, then `>> 6`. Bitmap/colour faces

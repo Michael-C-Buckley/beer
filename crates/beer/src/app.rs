@@ -24,7 +24,7 @@ use beer_window::{ImeEdit, Modifiers, PointerButton, WindowCtx, WindowId};
 
 use crate::{
   bindings::Bindings,
-  config::{Config, Main},
+  config::{Config, FontSize, Main, RenderStyle},
   font::{CellMetrics, FontOptions, Fonts},
   grid::{Cell, CursorShape, Flags, Grid, UrlHit},
   ipc,
@@ -235,7 +235,7 @@ struct WinState {
   width:            u32,
   height:           u32,
   scale120:         u32,
-  font_size:        u32,
+  font_size:        FontSize,
   focused:          bool,
   fullscreen:       bool,
   /// Per-buffer damage snapshots, keyed by the backend's buffer id.
@@ -280,7 +280,7 @@ impl WinState {
     launch: WindowLaunch,
     window_number: u64,
     pty_token: u64,
-    font_size: u32,
+    font_size: FontSize,
   ) -> Self {
     Self {
       id,
@@ -360,7 +360,7 @@ impl WinState {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct RendererKey {
-  font_size: u32,
+  font_size: FontSize,
   scale120:  u32,
 }
 
@@ -452,10 +452,15 @@ fn phys_adj(v: i32, scale120: u32) -> i32 {
 }
 
 /// Build [`FontOptions`] from configuration for a font size of `px` physical
-/// pixels at `scale120`. Metric adjustments scale with the output so they keep
-/// their logical size across fractional-scale outputs.
-fn font_options(main: &Main, px: u32, scale120: u32) -> FontOptions<'_> {
-  let mut options = FontOptions::new(&main.font, px, main.subpixel);
+/// pixels at `scale120`, rounded to whole pixels for the Foot render style.
+/// Metric adjustments scale with the output so they keep their logical size
+/// across fractional-scale outputs.
+fn font_options(main: &Main, px: f64, scale120: u32) -> FontOptions<'_> {
+  let size = match main.render_style {
+    RenderStyle::Foot => px.round().max(1.0),
+    RenderStyle::Kitty => px.max(1.0),
+  };
+  let mut options = FontOptions::new(&main.font, size, main.subpixel);
   options.bold_family = main.font_bold.as_deref();
   options.italic_family = main.font_italic.as_deref();
   options.bold_italic_family = main.font_bold_italic.as_deref();
@@ -469,6 +474,8 @@ fn font_options(main: &Main, px: u32, scale120: u32) -> FontOptions<'_> {
   options.adjust_baseline = phys_adj(main.adjust_baseline, scale120);
   options.thicken = main.thicken;
   options.overflow = main.glyph_overflow;
+  options.render_style = main.render_style;
+  options.dpi = 96.0 * f64::from(scale120) / 120.0;
   options
 }
 
@@ -897,11 +904,13 @@ impl App {
     key: RendererKey,
   ) -> misstep::Result<Renderer> {
     use misstep::ResultExt as _;
-    let px = phys_at(key.font_size, key.scale120).max(1);
+    let px = key.font_size.px() * f64::from(key.scale120) / 120.0;
     let fonts = Fonts::new(&font_options(&config.main, px, key.scale120))
       .context("load font")?;
     let mut renderer = Renderer::new(fonts);
-    renderer.set_alpha_blending(config.colors.alpha_blending);
+    renderer.set_alpha_blending(config.alpha_blending());
+    renderer.set_render_style(config.main.render_style);
+    renderer.set_line_scale(key.font_size.px() / config.main.font_size.px());
     Ok(renderer)
   }
 
@@ -924,7 +933,7 @@ impl App {
   }
 
   /// Keep the default glyph caches warm for resets and new windows.
-  fn drop_unused_font_size(&mut self, font_size: u32) {
+  fn drop_unused_font_size(&mut self, font_size: FontSize) {
     if font_size != self.config.main.font_size
       && !self.windows.iter().any(|w| w.font_size == font_size)
     {
@@ -948,9 +957,9 @@ impl App {
     &mut self,
     ctx: &mut dyn WindowCtx,
     idx: usize,
-    new_size: u32,
+    new_size: FontSize,
   ) {
-    let new_size = new_size.clamp(6, 200);
+    let new_size = new_size.clamp(FontSize::ZOOM_MIN, FontSize::ZOOM_MAX);
     let old_size = self.windows[idx].font_size;
     if new_size == old_size {
       return;

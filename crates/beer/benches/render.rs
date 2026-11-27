@@ -11,7 +11,7 @@ mod support;
 use support::{COLS, ROWS};
 
 fn fonts() -> Fonts {
-  Fonts::new(&FontOptions::new("monospace", 16, Subpixel::None))
+  Fonts::new(&FontOptions::new("monospace", 16.0, Subpixel::None))
     .expect("load monospace font")
 }
 

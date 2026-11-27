@@ -258,11 +258,11 @@ impl Default for Url {
 /// How glyph coverage is composited over the background.
 ///
 /// `Native` blends in the stored sRGB space (fast, matches Foot's default).
-/// `Linear` blends in linear light (gamma-correct, but thin text looks
-/// lighter). `LinearCorrected` blends in linear light but remaps the coverage
-/// so the result keeps the perceived weight of `Native` while avoiding the
-/// dark colour fringing of `Native` on coloured text - this is what Kitty and
-/// Ghostty default to. Subpixel (LCD) glyphs always composite in `Native`.
+/// `Linear` blends in linear light, as Kitty has on Linux since 0.28, which
+/// brightens light-on-dark text and thins dark-on-light text. `LinearCorrected`
+/// blends in linear light but remaps coverage to keep the perceived weight of
+/// `Native` without its colour fringing, as Ghostty does on Linux. Subpixel
+/// (LCD) glyphs always composite in `Native`. Unset follows [`RenderStyle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AlphaBlending {
@@ -278,6 +278,19 @@ pub enum SelectionMode {
   #[default]
   Highlight,
   Invert,
+}
+
+/// Whose text rendering beer follows. `Foot` rounds the ascender and descender
+/// outward separately, blends `linear-corrected`, and draws box, block, braille
+/// and powerline glyphs from its own geometry. `Kitty` rounds the ascender and
+/// line height up once each, blends `linear`, and draws those glyphs, sized
+/// `OSC 66` text included, with kitty's supersampled renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RenderStyle {
+  #[default]
+  Foot,
+  Kitty,
 }
 
 /// `[colors]`: foreground/background, the 16 base palette entries, and accents.
@@ -308,9 +321,56 @@ pub struct Colors {
   pub alpha:                    Option<f32>,
   /// Render bold text with the bright palette variant.
   pub bold_as_bright:           Option<bool>,
-  /// How glyph coverage is composited over the background.
-  #[serde(default)]
-  pub alpha_blending:           AlphaBlending,
+  /// How glyph coverage is composited over the background. Unset follows
+  /// `[main] render-style`.
+  pub alpha_blending:           Option<AlphaBlending>,
+}
+
+/// A font size in logical pixels, kept in 1/1000 px so it can key a renderer
+/// cache. Finer steps than `FreeType`'s 1/64 keep a scaled point size such as
+/// 11pt at 120 dpi on the same 26.6 value kitty computes.
+#[derive(
+  Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize,
+)]
+#[serde(try_from = "f64")]
+pub struct FontSize(u32);
+
+impl FontSize {
+  /// The sizes zoom stays between.
+  pub const ZOOM_MIN: Self = Self(6 * Self::UNIT);
+  pub const ZOOM_MAX: Self = Self(200 * Self::UNIT);
+  const UNIT: u32 = 1000;
+
+  pub fn px(self) -> f64 {
+    f64::from(self.0) / f64::from(Self::UNIT)
+  }
+
+  #[must_use]
+  pub const fn saturating_add_px(self, px: u32) -> Self {
+    Self(self.0.saturating_add(px.saturating_mul(Self::UNIT)))
+  }
+
+  #[must_use]
+  pub const fn saturating_sub_px(self, px: u32) -> Self {
+    Self(self.0.saturating_sub(px.saturating_mul(Self::UNIT)))
+  }
+}
+
+impl TryFrom<f64> for FontSize {
+  type Error = &'static str;
+
+  #[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the size is checked to lie within 1 to 1000 pixels first"
+  )]
+  fn try_from(px: f64) -> Result<Self, Self::Error> {
+    if (1.0..=1000.0).contains(&px) {
+      Ok(Self((px * f64::from(Self::UNIT)).round() as u32))
+    } else {
+      Err("font-size must be between 1 and 1000 pixels")
+    }
+  }
 }
 
 /// Subpixel (LCD) antialiasing order. `None` renders grayscale coverage, which
@@ -397,8 +457,10 @@ pub struct Main {
   pub font_variations:    Vec<String>,
   /// Contextual shaping and ligatures. When off, cells render in isolation.
   pub ligatures:          bool,
-  /// Font size in pixels.
-  pub font_size:          u32,
+  /// Font size in logical pixels. The `kitty` render style keeps fractions, so
+  /// `14.67` matches 11pt at 96 dpi. The `foot` style rounds the size on the
+  /// output to whole pixels.
+  pub font_size:          FontSize,
   /// Outline grid-fitting strength, following fontconfig when unset.
   pub hinting:            Option<Hinting>,
   /// Pixels added to each cell's advance width; negative tightens the grid.
@@ -413,6 +475,8 @@ pub struct Main {
   pub glyph_overflow:     GlyphOverflow,
   /// Subpixel (LCD) antialiasing order; `None` keeps grayscale coverage.
   pub subpixel:           Subpixel,
+  /// Whether blending, cell height and box drawing follow Foot or Kitty.
+  pub render_style:       RenderStyle,
   /// `TERM` value exported to the child shell.
   pub term:               String,
   /// Application identifier used for window grouping, icons, and rules.
@@ -454,7 +518,7 @@ impl Default for Main {
       font_features:      Vec::new(),
       font_variations:    Vec::new(),
       ligatures:          true,
-      font_size:          16,
+      font_size:          FontSize(16 * FontSize::UNIT),
       hinting:            None,
       adjust_cell_width:  0,
       adjust_cell_height: 0,
@@ -462,6 +526,7 @@ impl Default for Main {
       thicken:            false,
       glyph_overflow:     GlyphOverflow::default(),
       subpixel:           Subpixel::None,
+      render_style:       RenderStyle::Foot,
       term:               "beer".to_string(),
       app_id:             "dev.notashelf.beer".to_string(),
       title:              "beer".to_string(),
@@ -528,6 +593,17 @@ pub struct Security {
 }
 
 impl Config {
+  /// The configured blending, or the render style's when unset.
+  pub fn alpha_blending(&self) -> AlphaBlending {
+    self
+      .colors
+      .alpha_blending
+      .unwrap_or(match self.main.render_style {
+        RenderStyle::Foot => AlphaBlending::LinearCorrected,
+        RenderStyle::Kitty => AlphaBlending::Linear,
+      })
+  }
+
   /// Load configuration from `paths`, merging later files over earlier ones.
   /// An empty list discovers `beer.toml` and its `beer.d` drop-ins in every
   /// config directory, the user's last.
@@ -679,7 +755,7 @@ mod tests {
   fn defaults_are_sane() {
     let c = Config::default();
     assert_eq!(c.main.font, "monospace");
-    assert_eq!(c.main.font_size, 16);
+    assert_eq!(c.main.font_size, FontSize(16 * FontSize::UNIT));
     assert_eq!(c.scrollback.lines, 10_000);
     assert_eq!(c.tabs.position, TabPosition::Bottom);
     assert_eq!(c.tabs.style, TabStyle::Pill);
@@ -700,7 +776,7 @@ mod tests {
         "##;
     let c: Config = toml::from_str(toml).unwrap();
     assert_eq!(c.main.font, "JetBrains Mono");
-    assert_eq!(c.main.font_size, 14);
+    assert_eq!(c.main.font_size, FontSize(14 * FontSize::UNIT));
     // Unset keys keep defaults; unknown tables/keys are ignored.
     assert_eq!(c.main.term, "beer");
     assert_eq!(c.scrollback.lines, 10_000);
@@ -806,9 +882,9 @@ selection-foreground = "#abcdef""##,
     let drop_ins_only = Config::load(&default_paths(&config_dir));
     fs::remove_dir_all(&config_dir).unwrap();
 
-    assert_eq!(with_base.main.font_size, 24);
+    assert_eq!(with_base.main.font_size, FontSize(24 * FontSize::UNIT));
     assert_eq!(with_base.main.term, "base");
-    assert_eq!(drop_ins_only.main.font_size, 18);
+    assert_eq!(drop_ins_only.main.font_size, FontSize(18 * FontSize::UNIT));
   }
 
   #[test]
@@ -833,6 +909,6 @@ selection-foreground = "#abcdef""##,
       fs::remove_file(layer).unwrap();
     }
     assert_eq!(config.main.font, "JetBrains Mono");
-    assert_eq!(config.main.font_size, 20);
+    assert_eq!(config.main.font_size, FontSize(20 * FontSize::UNIT));
   }
 }

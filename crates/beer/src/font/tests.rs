@@ -6,7 +6,7 @@ use super::{
 };
 
 fn fonts() -> Fonts {
-  Fonts::new(&FontOptions::new("monospace", 16, Subpixel::None))
+  Fonts::new(&FontOptions::new("monospace", 16.0, Subpixel::None))
     .expect("system has a monospace font")
 }
 
@@ -135,7 +135,7 @@ fn variations_build_is_tolerant() {
   // A face that is not variable ignores the axes; the build and a render
   // must still succeed.
   let vars = vec!["wght=600".to_string()];
-  let mut opts = FontOptions::new("monospace", 16, Subpixel::None);
+  let mut opts = FontOptions::new("monospace", 16.0, Subpixel::None);
   opts.variations = &vars;
   let mut f = Fonts::new(&opts).expect("builds even when the face is static");
   f.glyph('a', Style::default(), 1).expect("still renders");
@@ -143,7 +143,7 @@ fn variations_build_is_tolerant() {
 
 #[test]
 fn hinting_and_thicken_still_render() {
-  let mut opts = FontOptions::new("monospace", 16, Subpixel::None);
+  let mut opts = FontOptions::new("monospace", 16.0, Subpixel::None);
   opts.hinting = Some(Hinting::Slight);
   opts.thicken = true;
   let mut f = Fonts::new(&opts).expect("font builds with hinting and thicken");
@@ -235,7 +235,7 @@ fn unresolved_style_and_fallback_families_are_tolerated() {
   // must not break rendering: the style falls back to the primary family and
   // the bad fallback entry is skipped.
   let fallback = vec!["definitely-not-a-real-font".to_string()];
-  let mut opts = FontOptions::new("monospace", 16, Subpixel::None);
+  let mut opts = FontOptions::new("monospace", 16.0, Subpixel::None);
   opts.bold_family = Some("definitely-not-a-real-font");
   opts.fallback = &fallback;
   let mut f = Fonts::new(&opts).expect("primary family still resolves");
@@ -301,8 +301,14 @@ fn styled_faces_keep_their_own_natural_width() {
     italic: false,
   };
   let idx = f.styled_face(bold).expect("bold resolves");
-  let own = cell_metrics(&f.faces[idx].face, "monospace", false, f.hinting)
-    .expect("bold has metrics");
+  let own = cell_metrics(
+    &f.faces[idx].face,
+    "monospace",
+    false,
+    f.hinting,
+    f.render_style,
+  )
+  .expect("bold has metrics");
   assert_eq!(f.natural_width[1], own.width.max(f.metrics.width));
   f.natural_width[1] += 5;
   let natural = |f: &Fonts, idx| f.span(idx, 1).and_then(|s| s.natural);

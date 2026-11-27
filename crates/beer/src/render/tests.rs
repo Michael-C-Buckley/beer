@@ -456,7 +456,7 @@ fn unread_outranks_the_activity_marker() {
 
 fn selection_renderer() -> Renderer {
   Renderer::new(
-    Fonts::new(&FontOptions::new("monospace", 16, Subpixel::None))
+    Fonts::new(&FontOptions::new("monospace", 16.0, Subpixel::None))
       .expect("system has a monospace font"),
   )
 }

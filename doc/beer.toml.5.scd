@@ -29,8 +29,10 @@ channel).
 *font* = _string_
 	Primary font family, resolved via fontconfig. Default _monospace_.
 
-*font-size* = _integer_
-	Font size in pixels. Default _16_.
+*font-size* = _number_
+	Font size in pixels. Default _16_. With *render-style* _kitty_ a fraction
+	is kept, so _14.67_ matches 11pt at 96 dpi. With _foot_ the size on the
+	output rounds to whole pixels.
 
 *font-bold* = _string_, *font-italic* = _string_, *font-bold-italic* = _string_
 	Font families for the bold, italic, and bold-italic styles. Unset resolves
@@ -85,6 +87,14 @@ channel).
 	coverage. _rgb_ and _bgr_ enable horizontal LCD rendering; pick the one
 	matching the display's physical subpixel layout, as the wrong choice
 	produces colour fringing. Colour glyphs (emoji) are unaffected.
+
+*render-style* = _foot_ | _kitty_
+	Which terminal's text rendering to follow where the two differ. _foot_ (the
+	default) rounds the cell height from the ascender and descender separately,
+	blends _linear-corrected_ when *alpha-blending* is unset, and draws box,
+	block, braille and powerline glyphs from Foot's geometry. _kitty_ rounds
+	the ascender and line height up once each, blends _linear_, and draws those
+	glyphs with Kitty's supersampled renderer, including in OSC 66 sized text.
 
 *term* = _string_
 	The _TERM_ value exported to child processes. Default _beer_, which uses
@@ -169,12 +179,13 @@ channel).
 
 *alpha-blending* = _native_ | _linear_ | _linear-corrected_
 	How glyph coverage is composited over the background. _native_ blends in
-	sRGB space (like Foot). _linear_ blends in linear light (gamma-correct, but
-	thin text looks lighter). _linear-corrected_ (the default) blends in linear
-	light but remaps coverage to keep the perceived weight of _native_ while
-	avoiding dark fringing on coloured text, matching Kitty and Ghostty.
-	Subpixel (LCD) glyphs always composite in _native_; over a translucent
-	background all modes fall back to _native_.
+	sRGB space (like Foot). _linear_ blends in linear light, as Kitty does on
+	Linux, which makes light text on a dark background brighter.
+	_linear-corrected_ blends in linear light but remaps coverage to keep the
+	perceived weight of _native_ while avoiding dark fringing on coloured text,
+	as Ghostty does. Unset follows *render-style*, _linear-corrected_ for
+	_foot_ and _linear_ for _kitty_. Subpixel (LCD) glyphs always composite in
+	_native_; over a translucent background all modes fall back to _native_.
 
 # [cursor]
 
