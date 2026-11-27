@@ -181,6 +181,8 @@ struct Tab {
   unseen_output:   bool,
   resized_at:      Option<Instant>,
   activity:        Activity,
+  /// Whether this tab was reconstructed from the saved session index.
+  restored:        bool,
   /// A saved screen and scrollback to replay before the shell's output.
   restore:         Option<Vec<u8>>,
   /// Output arrived since the session was last saved.
@@ -226,6 +228,7 @@ impl Tab {
       unseen_output: false,
       resized_at: None,
       activity: Activity::Idle,
+      restored: false,
       restore: None,
       unsaved: true,
       resumes: Vec::new(),

@@ -218,6 +218,7 @@ impl App {
           None,
           pty_token,
         );
+        tab.restored = true;
         tab.title = saved_tab.title;
         tab.pending_resume = saved_tab.resume;
         tab.restore = fs::read(dir.join(&saved_tab.file))

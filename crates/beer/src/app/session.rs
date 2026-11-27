@@ -86,7 +86,6 @@ impl App {
       .and_then(|saved| Some((self.resume_command(&saved)?, saved.cwd)));
     let resume_token = self.resumes_programs().then(new_token).flatten();
     let tab = &mut self.windows[widx].tabs[tidx];
-    let restored = tab.restore.is_some() || resumed.is_some();
     if let Some((command, dir)) = resumed {
       tab.pending_command = command;
       tab.launch_cwd = dir
@@ -94,8 +93,9 @@ impl App {
         .or_else(|| tab.launch_cwd.take());
     }
     // A saved directory can vanish while its tab waits to be reattached.
-    let stale = tab.launch_cwd.as_deref().is_some_and(|dir| !dir.is_dir());
-    if restored && stale {
+    if tab.restored
+      && tab.launch_cwd.as_deref().is_some_and(|dir| !dir.is_dir())
+    {
       tab.launch_cwd = None;
     }
     let env = mem::take(&mut tab.pending_env);
