@@ -2,7 +2,7 @@
 
 use std::{
   io::Write as _,
-  path::PathBuf,
+  path::Path,
   process::{Command, Stdio},
   thread,
 };
@@ -405,10 +405,14 @@ impl App {
   }
 
   fn spawn_new_window(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
-    let cwd = self.windows[idx]
-      .session()
+    let tab = self.windows[idx].tab();
+    let cwd = tab
+      .session
+      .as_ref()
       .and_then(|s| s.term.cwd())
-      .map(PathBuf::from);
+      .map(Path::new)
+      .or_else(|| tab.launch_cwd.as_deref().filter(|dir| dir.is_dir()))
+      .map(Path::to_path_buf);
     self.open(ctx, WindowLaunch {
       cwd,
       env: Vec::new(),

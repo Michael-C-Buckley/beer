@@ -77,7 +77,6 @@ impl App {
     let id = self.windows[widx].id;
     let window_number = self.windows[widx].window_number;
     let tab = &mut self.windows[widx].tabs[tidx];
-    let cwd = tab.pending_cwd.clone();
     let env = mem::take(&mut tab.pending_env);
     let command = mem::take(&mut tab.pending_command);
     let pty = match Pty::spawn(SpawnOptions {
@@ -85,7 +84,7 @@ impl App {
       rows,
       cell,
       term: &self.config.main.term,
-      cwd: cwd.as_deref(),
+      cwd: tab.launch_cwd.as_deref(),
       env: &env,
       command: &command,
       window_id: window_number,

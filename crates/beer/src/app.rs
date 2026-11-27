@@ -148,7 +148,7 @@ struct RowSnap {
 )]
 struct Tab {
   session:         Option<Session>,
-  pending_cwd:     Option<PathBuf>,
+  launch_cwd:      Option<PathBuf>,
   pending_env:     Vec<(String, String)>,
   pending_command: Vec<String>,
   hold:            bool,
@@ -188,7 +188,7 @@ impl Tab {
   ) -> Self {
     Self {
       session: None,
-      pending_cwd: cwd,
+      launch_cwd: cwd,
       pending_env: env,
       pending_command: command,
       hold,
