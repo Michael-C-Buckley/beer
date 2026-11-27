@@ -9,8 +9,12 @@
     forEachSystem = nixpkgs.lib.genAttrs systems;
     pkgsForEach = nixpkgs.legacyPackages;
   in {
-    packages = forEachSystem (system: {
-      default = pkgsForEach.${system}.callPackage ./nix/package.nix {};
+    packages = forEachSystem (system: let
+      beer = pkgsForEach.${system}.callPackage ./nix/package.nix {};
+    in {
+      inherit beer;
+      default = beer;
+      beer-unwrapped = beer.unwrapped;
     });
 
     devShells = forEachSystem (system: {
