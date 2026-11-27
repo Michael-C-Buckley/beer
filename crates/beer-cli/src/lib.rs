@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{num::NonZeroU32, path::PathBuf};
 
 use pound::Parse;
 
@@ -32,6 +32,13 @@ pub struct Cli {
   /// Keep the window open after the command exits.
   #[pound(long)]
   pub hold:              bool,
+  /// Bring back a window a `restore-sessions` server kept after it closed,
+  /// the newest or the Nth from `--list`, or open a new one when it kept none.
+  #[pound(long, value_name = "N")]
+  pub reattach:          Option<Option<NonZeroU32>>,
+  /// Print the windows a `restore-sessions` server kept after they closed.
+  #[pound(long)]
+  pub list:              bool,
   /// backwards compatibility for xdg-terminal-exec and xterm
   #[pound(short = 'e', hidden)]
   pub execute:           bool,

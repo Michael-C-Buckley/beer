@@ -505,6 +505,17 @@ pub struct Main {
   /// Prompt for confirmation before closing a window that still has a
   /// foreground job running.
   pub confirm_close:      bool,
+  /// In a resident server, keep a closed window's tabs running for the next
+  /// window opened, and carry them across server restarts.
+  pub restore_sessions:   bool,
+  /// Seconds a closed window's tabs wait for `--reattach` before their shells
+  /// are killed, 0 for no limit.
+  pub detached_lifetime:  u64,
+  /// Scrollback lines a saved session keeps per tab, on top of its screen.
+  pub saved_scrollback:   usize,
+  /// Programs, by executable name, that a restored tab may start again from
+  /// their `OSC 7577` report. Empty turns Program Resume off.
+  pub resume_programs:    Vec<String>,
 }
 
 impl Default for Main {
@@ -540,6 +551,10 @@ impl Default for Main {
       idle_inhibit:       false,
       server_resident:    true,
       confirm_close:      false,
+      restore_sessions:   false,
+      detached_lifetime:  86_400,
+      saved_scrollback:   10_000,
+      resume_programs:    Vec::new(),
     }
   }
 }

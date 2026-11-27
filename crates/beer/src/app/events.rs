@@ -22,6 +22,7 @@ use super::{
   MAX_PENDING_IPC_CLIENTS,
   RAPID_BLINK_MS,
   RAPID_BLINK_TOKEN,
+  SAVE_TOKEN,
   WinState,
   WindowLaunch,
   WindowOverrides,
@@ -114,7 +115,13 @@ impl App {
     };
     match reader.read_from(&*stream) {
       Ok(None) => {},
-      Ok(Some(req)) => {
+      Ok(Some(ipc::Request::List)) => {
+        ctx.unwatch(token);
+        if let Some((stream, ..)) = self.ipc_clients.remove(&token) {
+          ipc::send_list(stream, &self.list_parked());
+        }
+      },
+      Ok(Some(ipc::Request::Open(req))) => {
         let client = stream.try_clone().ok();
         self.ipc_clients.remove(&token);
         ctx.unwatch(token);
@@ -122,14 +129,37 @@ impl App {
           title:  req.title,
           app_id: req.app_id,
         };
-        self.open(ctx, WindowLaunch {
+        let launch = WindowLaunch {
           cwd: req.cwd.map(PathBuf::from),
           env: req.env,
           command: req.command,
           hold: req.hold,
           overrides,
           client,
-        });
+        };
+        let Some(nth) = req.reattach else {
+          self.open(ctx, launch);
+          return;
+        };
+        if self.parked.is_empty() {
+          self.open(ctx, launch);
+          return;
+        }
+        let pidx = usize::try_from(nth.get())
+          .ok()
+          .and_then(|back| self.parked.len().checked_sub(back));
+        let Some(pidx) = pidx else {
+          if let Some(client) = launch.client {
+            let count = self.parked.len();
+            ipc::send_error(
+              client,
+              &format!("no closed window {nth}, the server keeps {count}"),
+            );
+          }
+          return;
+        };
+        let parked = self.parked.remove(pidx);
+        self.open_parked(ctx, launch, parked);
       },
       Err(err) => {
         tracing::warn!("read ipc request: {err}");
@@ -238,6 +268,7 @@ impl App {
         self.ipc_sweep_armed = false;
         self.expire_clients(ctx);
       },
+      SAVE_TOKEN => self.save_session(ctx),
       _ => return false,
     }
     true

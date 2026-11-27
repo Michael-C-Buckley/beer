@@ -60,6 +60,8 @@ pub struct SpawnOptions<'a> {
   pub command:           &'a [String],
   pub window_id:         u64,
   pub shell_integration: bool,
+  /// `OSC7577_TOKEN` for the child, which advertises Program Resume.
+  pub resume_token:      Option<&'a str>,
 }
 
 #[expect(
@@ -88,6 +90,7 @@ impl Pty {
       command,
       window_id,
       shell_integration,
+      resume_token,
     } = options;
     let master =
       openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
@@ -159,7 +162,11 @@ impl Pty {
             .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
             .env_remove("COLUMNS")
             .env_remove("LINES")
-            .env_remove("TERMCAP");
+            .env_remove("TERMCAP")
+            .env_remove("OSC7577_TOKEN");
+    if let Some(token) = resume_token {
+      cmd.env("OSC7577_TOKEN", token);
+    }
 
     // Clear the mask so terminal-generated SIGINT and SIGQUIT reach the job.
     // SAFETY: these calls run only in the child before exec. `ctty` is a
@@ -214,6 +221,11 @@ impl Pty {
     self.child.wait()
   }
 
+  /// The process id of the pty's first process.
+  pub fn pid(&self) -> u32 {
+    self.child.id()
+  }
+
   /// Reap the child without blocking, returning its status if it has exited.
   pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
     self.child.try_wait()
@@ -223,10 +235,16 @@ impl Pty {
   /// the terminal's foreground process group differs from the shell's own. A
   /// failed query reports no job so a close is never blocked spuriously.
   pub fn has_foreground_job(&self) -> bool {
+    self
+      .foreground_group()
+      .is_some_and(|pgrp| pgrp != self.child.id())
+  }
+
+  /// The terminal's foreground process group, `None` when the query fails.
+  pub fn foreground_group(&self) -> Option<u32> {
     rustix::termios::tcgetpgrp(self.master.as_fd())
       .ok()
       .and_then(|pgrp| u32::try_from(pgrp.as_raw_nonzero().get()).ok())
-      .is_some_and(|pgrp| pgrp != self.child.id())
   }
 }
 
@@ -468,6 +486,7 @@ mod tests {
       command:           &command,
       window_id:         1,
       shell_integration: false,
+      resume_token:      None,
     });
 
     // SAFETY: restore the mask captured before the test changed it.

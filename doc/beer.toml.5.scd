@@ -143,6 +143,30 @@ channel).
 	Keep a *--server* process alive after its last window closes. When _false_,
 	the server exits with its last window. Default _true_.
 
+*restore-sessions* = _bool_
+	In a resident *--server* process, closing a window keeps its tabs and
+	their shells running. *beer --list* prints the kept windows, newest first,
+	with each tab's foreground program and directory. *beer --reattach* brings
+	back the newest one and *beer --reattach=N* the Nth in that list. Both open
+	a new window when none are kept, and an _N_ past the end fails. A shell
+	that exits meanwhile closes its tab. Default _false_.
+
+*detached-lifetime* = _integer_
+	Seconds a closed window's tabs wait for *--reattach* before their shells
+	are killed, or _0_ to keep them until they exit. Default _86400_.
+
+*saved-scrollback* = _integer_
+	Scrollback lines a saved session keeps for each tab, above its screen.
+	Older lines are left out of the file and do not come back after a
+	restart. Default _10000_.
+
+*resume-programs* = [_string_, ...]
+	Executable names, such as _"claude"_ or _"nvim"_, that a tab restored
+	after a server restart may start again in their own directory, from the
+	command they reported with Program Resume (*OSC 7577*). Only with
+	*restore-sessions*. Empty, the default, sets no *OSC7577_TOKEN* and resumes
+	nothing.
+
 # [colors]
 
 *foreground* = _color_, *background* = _color_

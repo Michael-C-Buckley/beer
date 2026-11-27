@@ -4,12 +4,13 @@
 //! forwards its working directory and environment, then blocks until its window
 //! closes and exits with the same status. The framing is deliberately tiny: one
 //! length-prefixed request from client to server, then a one-byte exit status
-//! back when that window closes.
+//! back when that window closes, optionally followed by an error message.
 
 use std::{
   env,
   fs,
   io::{self, Read, Write},
+  num::NonZeroU32,
   os::unix::{
     fs::{FileTypeExt, MetadataExt, PermissionsExt},
     io::{FromRawFd, RawFd},
@@ -23,21 +24,33 @@ use std::{
 /// wildly.
 const MAX_REQUEST: usize = 1 << 20;
 
+/// A request from a client to the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+  /// Open a window, or bring back a parked one.
+  Open(OpenRequest),
+  /// Describe the windows kept under `restore-sessions`.
+  List,
+}
+
 /// A request to open a window in the server.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OpenRequest {
   /// Directory the child shell starts in (the client's cwd); `None` inherits.
-  pub cwd:     Option<String>,
+  pub cwd:      Option<String>,
   /// Environment for the child shell (the client's environment).
-  pub env:     Vec<(String, String)>,
+  pub env:      Vec<(String, String)>,
   /// Window title override; `None` uses the server's configured title.
-  pub title:   Option<String>,
+  pub title:    Option<String>,
   /// Window `app_id` override; `None` uses the server's configured app-id.
-  pub app_id:  Option<String>,
+  pub app_id:   Option<String>,
   /// Command and arguments to execute; empty starts the login shell.
-  pub command: Vec<String>,
+  pub command:  Vec<String>,
   /// Keep the window open after the child exits.
-  pub hold:    bool,
+  pub hold:     bool,
+  /// Bring back a window closed under `restore-sessions` instead of starting
+  /// a shell, counting from 1 for the newest.
+  pub reattach: Option<NonZeroU32>,
 }
 
 /// The daemon socket for the selected graphical session.
@@ -184,36 +197,19 @@ fn restrict_socket_permissions(path: &Path) -> io::Result<()> {
   fs::set_permissions(path, fs::Permissions::from_mode(0o600))
 }
 
-impl OpenRequest {
+impl Request {
   /// Encode as a length-prefixed frame: a big-endian `u32` body length, then
   /// the body. Body layout: `[u32 cwd_len][cwd utf8] [u32 env_count]` then
   /// `env_count` pairs of `[u32 klen][k][u32 vlen][v]`, then the optional
-  /// `title` and `app_id` fields. The trailing fields are appended so an older
-  /// server that stops after the env pairs simply ignores them.
-  #[expect(
-    clippy::cast_possible_truncation,
-    reason = "the IPC wire format deliberately uses u32 length fields"
-  )]
+  /// `title`, `app_id`, command, hold, `[u32 reattach]` and list fields. The
+  /// trailing fields are appended so an older server that stops after the env
+  /// pairs simply ignores them.
   #[must_use]
   pub fn encode(&self) -> Vec<u8> {
-    let mut body = Vec::new();
-    put_bytes(&mut body, self.cwd.as_deref().unwrap_or("").as_bytes());
-    put_u32(&mut body, self.env.len() as u32);
-    for (k, v) in &self.env {
-      put_bytes(&mut body, k.as_bytes());
-      put_bytes(&mut body, v.as_bytes());
+    match self {
+      Self::Open(open) => encode(open, false),
+      Self::List => encode(&OpenRequest::default(), true),
     }
-    put_bytes(&mut body, self.title.as_deref().unwrap_or("").as_bytes());
-    put_bytes(&mut body, self.app_id.as_deref().unwrap_or("").as_bytes());
-    put_u32(&mut body, self.command.len() as u32);
-    for arg in &self.command {
-      put_bytes(&mut body, arg.as_bytes());
-    }
-    body.push(u8::from(self.hold));
-    let mut frame = Vec::with_capacity(body.len() + 4);
-    put_u32(&mut frame, body.len() as u32);
-    frame.extend_from_slice(&body);
-    frame
   }
 
   /// Parse a frame body (the bytes after the length prefix) into a request.
@@ -243,34 +239,88 @@ impl OpenRequest {
     let title = take_optional_str(&mut rest);
     let app_id = take_optional_str(&mut rest);
     let command = take_optional_strings(&mut rest)?;
-    let hold = rest.first().is_some_and(|byte| *byte != 0);
-    Some(Self {
+    let hold = take_flag(&mut rest);
+    let reattach = take_u32(&mut rest).and_then(NonZeroU32::new);
+    if take_flag(&mut rest) {
+      return Some(Self::List);
+    }
+    Some(Self::Open(OpenRequest {
       cwd,
       env,
       title,
       app_id,
       command,
       hold,
-    })
+      reattach,
+    }))
   }
 }
 
+#[expect(
+  clippy::cast_possible_truncation,
+  reason = "the IPC wire format deliberately uses u32 length fields"
+)]
+fn encode(open: &OpenRequest, list: bool) -> Vec<u8> {
+  let mut body = Vec::new();
+  put_bytes(&mut body, open.cwd.as_deref().unwrap_or("").as_bytes());
+  put_u32(&mut body, open.env.len() as u32);
+  for (k, v) in &open.env {
+    put_bytes(&mut body, k.as_bytes());
+    put_bytes(&mut body, v.as_bytes());
+  }
+  put_bytes(&mut body, open.title.as_deref().unwrap_or("").as_bytes());
+  put_bytes(&mut body, open.app_id.as_deref().unwrap_or("").as_bytes());
+  put_u32(&mut body, open.command.len() as u32);
+  for arg in &open.command {
+    put_bytes(&mut body, arg.as_bytes());
+  }
+  body.push(u8::from(open.hold));
+  put_u32(&mut body, open.reattach.map_or(0, NonZeroU32::get));
+  body.push(u8::from(list));
+  let mut frame = Vec::with_capacity(body.len() + 4);
+  put_u32(&mut frame, body.len() as u32);
+  frame.extend_from_slice(&body);
+  frame
+}
+
 /// Client: connect to a running server, send `req`, and block until the server
-/// sends the one-byte exit status.
+/// sends the one-byte exit status. Returns that status and any error message
+/// the server sent after it.
 ///
 /// # Errors
 ///
 /// Returns an error if no server is listening.
-pub fn run_client(req: &OpenRequest, instance: &str) -> io::Result<u8> {
+pub fn run_client(
+  req: &OpenRequest,
+  instance: &str,
+) -> io::Result<(u8, String)> {
   let mut stream = UnixStream::connect(socket_path(instance)?)?;
-  stream.write_all(&req.encode())?;
+  stream.write_all(&encode(req, false))?;
   let mut code = [0u8; 1];
   match stream.read_exact(&mut code) {
-    Ok(()) => Ok(code[0]),
+    Ok(()) => {},
     // The server closed without a status (e.g. window killed), treat as ok.
-    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
-    Err(e) => Err(e),
+    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+      return Ok((0, String::new()));
+    },
+    Err(e) => return Err(e),
   }
+  let mut message = String::new();
+  stream.read_to_string(&mut message)?;
+  Ok((code[0], message))
+}
+
+/// Client: ask a running server to describe its kept windows.
+///
+/// # Errors
+///
+/// Returns an error if no server is listening.
+pub fn list(instance: &str) -> io::Result<String> {
+  let mut stream = UnixStream::connect(socket_path(instance)?)?;
+  stream.write_all(&Request::List.encode())?;
+  let mut text = String::new();
+  stream.read_to_string(&mut text)?;
+  Ok(text)
 }
 
 /// Incrementally read one request frame from a non-blocking client stream.
@@ -292,7 +342,7 @@ impl RequestReader {
   pub fn read_from<R: Read>(
     &mut self,
     mut stream: R,
-  ) -> io::Result<Option<OpenRequest>> {
+  ) -> io::Result<Option<Request>> {
     loop {
       if self.len_read < self.len.len() {
         match stream.read(&mut self.len[self.len_read..]) {
@@ -324,7 +374,7 @@ impl RequestReader {
         ));
       };
       if self.body_read == body.len() {
-        return OpenRequest::decode(body).map(Some).ok_or_else(|| {
+        return Request::decode(body).map(Some).ok_or_else(|| {
           io::Error::new(io::ErrorKind::InvalidData, "malformed request")
         });
       }
@@ -341,6 +391,22 @@ impl RequestReader {
 /// Server: send the final exit status to a client and drop the connection.
 pub fn send_exit(mut stream: UnixStream, code: u8) {
   let _ = stream.write_all(&[code]);
+}
+
+/// Server: fail a client's request with `message` for its stderr.
+pub fn send_error(stream: UnixStream, message: &str) {
+  send_text(stream, &[&[1], message.as_bytes()].concat());
+}
+
+/// Server: answer a [`Request::List`] and drop the connection.
+pub fn send_list(stream: UnixStream, text: &str) {
+  send_text(stream, text.as_bytes());
+}
+
+fn send_text(mut stream: UnixStream, bytes: &[u8]) {
+  if stream.set_nonblocking(false).is_ok() {
+    let _ = stream.write_all(bytes);
+  }
 }
 
 fn put_u32(buf: &mut Vec<u8>, v: u32) {
@@ -361,6 +427,16 @@ fn take_u32(buf: &mut &[u8]) -> Option<u32> {
   let (head, tail) = buf.split_at_checked(4)?;
   *buf = tail;
   Some(u32::from_be_bytes([head[0], head[1], head[2], head[3]]))
+}
+
+/// Read an optional trailing flag byte, `false` when an older client omitted
+/// it.
+const fn take_flag(buf: &mut &[u8]) -> bool {
+  let Some((&byte, tail)) = buf.split_first() else {
+    return false;
+  };
+  *buf = tail;
+  byte != 0
 }
 
 /// Read an optional trailing string field: `None` when the buffer is exhausted
@@ -431,12 +507,13 @@ mod tests {
   }
 
   fn round_trip(req: &OpenRequest) {
-    let frame = req.encode();
+    let request = Request::Open(req.clone());
+    let frame = request.encode();
     // The frame is a u32 length prefix followed by the body.
     let len =
       u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
     assert_eq!(len, frame.len() - 4);
-    assert_eq!(OpenRequest::decode(&frame[4..]).as_ref(), Some(req));
+    assert_eq!(Request::decode(&frame[4..]), Some(request));
   }
 
   #[test]
@@ -477,12 +554,13 @@ mod tests {
   #[test]
   fn title_and_app_id_round_trip() {
     round_trip(&OpenRequest {
-      cwd:     None,
-      env:     Vec::new(),
-      title:   Some("build".into()),
-      app_id:  Some("dev.notashelf.beer.build".into()),
-      command: vec!["sh".into(), "-c".into(), "exit 7".into()],
-      hold:    true,
+      cwd:      None,
+      env:      Vec::new(),
+      title:    Some("build".into()),
+      app_id:   Some("dev.notashelf.beer.build".into()),
+      command:  vec!["sh".into(), "-c".into(), "exit 7".into()],
+      hold:     true,
+      reattach: NonZeroU32::new(2),
     });
   }
 
@@ -493,7 +571,9 @@ mod tests {
     let mut body = Vec::new();
     put_bytes(&mut body, b"/tmp");
     put_u32(&mut body, 0);
-    let decoded = OpenRequest::decode(&body).unwrap();
+    let Some(Request::Open(decoded)) = Request::decode(&body) else {
+      panic!("an old frame must decode as an open request");
+    };
     assert_eq!(decoded.cwd.as_deref(), Some("/tmp"));
     assert_eq!(decoded.title, None);
     assert_eq!(decoded.app_id, None);
@@ -510,26 +590,26 @@ mod tests {
 
   #[test]
   fn decode_rejects_truncated() {
-    let frame = OpenRequest {
+    let frame = Request::Open(OpenRequest {
       cwd: Some("/tmp".into()),
       env: vec![("A".into(), "B".into())],
       ..Default::default()
-    }
+    })
     .encode();
     // Chop into the required cwd/env region; decode must reject rather than
     // panic. (Truncating only the optional trailer instead degrades to None
     // overrides, covered by `old_frame_without_trailers_decodes`.)
-    assert_eq!(OpenRequest::decode(&frame[4..frame.len() - 12]), None);
-    assert_eq!(OpenRequest::decode(&[0, 0, 0]), None);
+    assert_eq!(Request::decode(&frame[4..frame.len() - 20]), None);
+    assert_eq!(Request::decode(&[0, 0, 0]), None);
   }
 
   #[test]
   fn request_reader_waits_for_a_complete_nonblocking_frame() {
-    let request = OpenRequest {
+    let request = Request::Open(OpenRequest {
       cwd: Some("/tmp".into()),
       env: vec![("TERM".into(), "beer".into())],
       ..Default::default()
-    };
+    });
     let frame = request.encode();
     let mut stream = NonblockingReader::default();
     stream.push(&frame[..2]);

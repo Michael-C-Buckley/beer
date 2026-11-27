@@ -25,6 +25,10 @@
 # glyph-overflow     = "when-followed-by-space" # oversize glyphs spill right: never, always, or when-followed-by-space
 # idle-inhibit       = false                  # hold off screen blanking while focused
 # confirm-close      = false                  # confirm before closing with a running job
+# restore-sessions   = false                  # a resident server keeps closed windows' tabs for --reattach
+# detached-lifetime  = 86400                  # seconds kept tabs wait for --reattach, 0 for no limit
+# saved-scrollback   = 10000                  # scrollback lines a saved session keeps per tab
+# resume-programs    = []                     # programs a restored tab may restart via OSC 7577, e.g. ["claude"]
 # app-id             = "dev.notashelf.beer"   # Wayland app_id for the toplevel
 # title              = "beer"                  # initial title, until OSC 0/2 sets one
 # maximized          = false                  # open the window maximized

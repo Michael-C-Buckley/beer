@@ -42,6 +42,9 @@ mod session;
 mod tabs;
 
 mod lifecycle;
+mod park;
+mod persist;
+mod resume;
 
 use tabs::{Activity, ConfirmClose};
 
@@ -82,6 +85,7 @@ const IPC_SWEEP_TOKEN: u64 = 3;
 const IPC_LISTEN_TOKEN: u64 = 4;
 const RAPID_BLINK_TOKEN: u64 = 5;
 const ACTIVITY_TOKEN: u64 = 6;
+const SAVE_TOKEN: u64 = 7;
 const TOKEN_BASE: u64 = 16;
 
 #[derive(Clone, Copy)]
@@ -107,6 +111,8 @@ struct Session {
   /// Latest resize notification that did not fit in the input queue.
   deferred_resize: Option<ResizeReport>,
   write_token:     Option<u64>,
+  /// `OSC7577_TOKEN` given to the shell, when Program Resume is on.
+  resume_token:    Option<String>,
 }
 
 struct TouchState {
@@ -175,6 +181,14 @@ struct Tab {
   unseen_output:   bool,
   resized_at:      Option<Instant>,
   activity:        Activity,
+  /// A saved screen and scrollback to replay before the shell's output.
+  restore:         Option<Vec<u8>>,
+  /// Output arrived since the session was last saved.
+  unsaved:         bool,
+  /// Program Resume records from this tab's programs.
+  resumes:         Vec<resume::Record>,
+  /// A saved program to start in place of the shell when the tab spawns.
+  pending_resume:  Option<resume::Resume>,
 }
 
 impl Tab {
@@ -212,6 +226,10 @@ impl Tab {
       unseen_output: false,
       resized_at: None,
       activity: Activity::Idle,
+      restore: None,
+      unsaved: true,
+      resumes: Vec::new(),
+      pending_resume: None,
     }
   }
 }
@@ -382,8 +400,12 @@ pub struct App {
   anim_armed:      bool,
   activity_armed:  bool,
   ipc_sweep_armed: bool,
+  /// A session save is scheduled under [`SAVE_TOKEN`].
+  save_armed:      bool,
   modifiers:       Modifiers,
   windows:         Vec<WinState>,
+  /// Tabs of closed windows awaiting `--reattach`, newest last.
+  parked:          Vec<park::Parked>,
   focused:         usize,
   clipboard:       String,
   primary_clip:    String,

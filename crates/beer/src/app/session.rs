@@ -20,6 +20,7 @@ use super::{
   cursor_shape_from,
   logical_at,
   phys_at,
+  resume::new_token,
   status_code,
 };
 use crate::{
@@ -29,7 +30,7 @@ use crate::{
   vt::{Progress, ResizeReport, Term},
 };
 
-const PTY_READ_BUDGET: Duration = Duration::from_millis(4);
+pub(super) const PTY_READ_BUDGET: Duration = Duration::from_millis(4);
 /// Leave room for a complete clipboard transfer and its escape markers.
 const MAX_PENDING_INPUT: usize = 32 * 1024 * 1024;
 
@@ -38,7 +39,11 @@ impl App {
   /// `initial-rows` when the compositor left the initial size to the client,
   /// leaving the logical size at its 1x1 sentinel. A compositor-dictated size
   /// is kept as-is.
-  fn apply_initial_size(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
+  pub(super) fn apply_initial_size(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    idx: usize,
+  ) {
     let w = &self.windows[idx];
     if w.width > 1 && w.height > 1 {
       return;
@@ -70,13 +75,29 @@ impl App {
     tidx: usize,
   ) {
     self.ensure_renderer(widx);
-    self.apply_initial_size(ctx, widx);
     let (cols, rows) = self.grid_dims(widx);
     let m = self.windows[widx].metrics;
     let cell = (m.width as u16, m.height as u16);
     let id = self.windows[widx].id;
     let window_number = self.windows[widx].window_number;
+    let resumed = self.windows[widx].tabs[tidx]
+      .pending_resume
+      .take()
+      .and_then(|saved| Some((self.resume_command(&saved)?, saved.cwd)));
+    let resume_token = self.resumes_programs().then(new_token).flatten();
     let tab = &mut self.windows[widx].tabs[tidx];
+    let restored = tab.restore.is_some() || resumed.is_some();
+    if let Some((command, dir)) = resumed {
+      tab.pending_command = command;
+      tab.launch_cwd = dir
+        .filter(|dir| dir.is_dir())
+        .or_else(|| tab.launch_cwd.take());
+    }
+    // A saved directory can vanish while its tab waits to be reattached.
+    let stale = tab.launch_cwd.as_deref().is_some_and(|dir| !dir.is_dir());
+    if restored && stale {
+      tab.launch_cwd = None;
+    }
     let env = mem::take(&mut tab.pending_env);
     let command = mem::take(&mut tab.pending_command);
     let pty = match Pty::spawn(SpawnOptions {
@@ -89,6 +110,7 @@ impl App {
       command: &command,
       window_id: window_number,
       shell_integration: self.config.shell_integration.enabled,
+      resume_token: resume_token.as_deref(),
     }) {
       Ok(pty) => pty,
       Err(err) => {
@@ -106,6 +128,7 @@ impl App {
       self.windows[widx].tabs[tidx].pty_token,
     );
     let mut term = Term::new(cols as usize, rows as usize);
+    let mut parser = vte::Parser::new();
     term.set_theme(Theme::from_config(&self.config.colors));
     let grid = term.grid_mut();
     grid.set_word_delimiters(self.config.main.word_delimiters.clone());
@@ -115,15 +138,28 @@ impl App {
         .unwrap_or_default(),
       self.config.cursor.blink,
     );
+    if let Some(saved) = self.windows[widx].tabs[tidx].restore.take() {
+      let px = (u32::from(cell.0), u32::from(cell.1));
+      term.feed(&mut parser, &saved, px);
+      // The new shell's prompt starts on a fresh line in default colours.
+      let tail: &[u8] = if term.grid().cursor().0 == 0 {
+        b"\x1b[0m"
+      } else {
+        b"\x1b[0m\r\n"
+      };
+      term.feed(&mut parser, tail, px);
+      term.take_response();
+    }
     let write_token = self.alloc_token();
     self.windows[widx].tabs[tidx].session = Some(Session {
       pty,
-      parser: vte::Parser::new(),
+      parser,
       term,
       cell,
       input: VecDeque::new(),
       deferred_resize: None,
       write_token: Some(write_token),
+      resume_token,
     });
     self.update_activity_timers(ctx);
   }
@@ -177,10 +213,6 @@ impl App {
 
   /// Feed readable output without changing the tab list. The readable event
   /// handles hangup; a resize can drain without re-entering tab teardown.
-  #[expect(
-    clippy::absolute_paths,
-    reason = "the pty read uses rustix's explicit platform io type"
-  )]
   fn drain_pty(
     &mut self,
     ctx: &mut dyn WindowCtx,
@@ -188,32 +220,7 @@ impl App {
     tidx: usize,
     deadline: Instant,
   ) -> bool {
-    let mut buf = [0u8; 4096];
-    // Coalesce short output bursts without starving input and repainting
-    // when output is continuous. The level-triggered watch will fire again
-    // if bytes remain unread.
-    let mut hung_up = false;
-    let mut fed = false;
-    while Instant::now() < deadline {
-      let res = {
-        let Some(session) = self.windows[widx].tabs[tidx].session.as_ref()
-        else {
-          return false;
-        };
-        rustix::io::read(session.pty.master(), &mut buf)
-      };
-      let n = match res {
-        Ok(n) if n > 0 => n,
-        Err(rustix::io::Errno::INTR) => continue,
-        Err(rustix::io::Errno::AGAIN) => break,
-        _ => {
-          hung_up = true;
-          break;
-        },
-      };
-      self.windows[widx].tabs[tidx].feed(ctx, &buf[..n]);
-      fed = true;
-    }
+    let (fed, hung_up) = self.windows[widx].tabs[tidx].drain(ctx, deadline);
     if fed {
       self.after_feed(ctx, widx, tidx);
     }
@@ -301,6 +308,7 @@ impl App {
         self.finish_child(ctx, widx, tidx, code);
       }
     }
+    self.reap_parked(ctx);
     self.reap_helpers();
   }
 
@@ -308,6 +316,7 @@ impl App {
   /// notifications / theme changes / bell, request a repaint. A background tab
   /// only repaints when its label on the bar changed.
   fn after_feed(&mut self, ctx: &mut dyn WindowCtx, widx: usize, tidx: usize) {
+    self.mark_unsaved(ctx);
     // Start the deadline on PTY output, even if the tab is not displayed.
     let tab = &mut self.windows[widx].tabs[tidx];
     if tab.sync_active() {
@@ -438,17 +447,6 @@ impl App {
     let Some(idx) = self.win_index(id) else {
       return;
     };
-    for tok in [
-      self.windows[idx].autoscroll_token,
-      self.windows[idx].resize_token,
-      self.windows[idx].touch_token,
-    ]
-    .into_iter()
-    .flatten()
-    {
-      ctx.unwatch(tok);
-      ctx.cancel_timer(tok);
-    }
     if let Some(code) = failure {
       if !self.resident {
         // Preserve the failure even if other windows are still open.
@@ -461,14 +459,35 @@ impl App {
     {
       self.exit_code = code;
     }
-    let WinState {
-      font_size, tabs, ..
-    } = self.windows.remove(idx);
-    self.drop_unused_font_size(font_size);
-    for tab in tabs {
+    for tab in self.take_window(ctx, idx).tabs {
       let code = failure.or(tab.held_exit).unwrap_or(0);
       release_tab(ctx, tab, code);
     }
+    self.window_gone(ctx, id);
+    self.mark_unsaved(ctx);
+  }
+
+  /// Remove window `idx` from the app, cancelling its own loop sources.
+  pub(super) fn take_window(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    idx: usize,
+  ) -> WinState {
+    let win = self.windows.remove(idx);
+    for tok in [win.autoscroll_token, win.resize_token, win.touch_token]
+      .into_iter()
+      .flatten()
+    {
+      ctx.unwatch(tok);
+      ctx.cancel_timer(tok);
+    }
+    self.drop_unused_font_size(win.font_size);
+    win
+  }
+
+  /// Close the toplevel of a window already taken out, and exit when it was
+  /// the last one unless this is a resident server.
+  pub(super) fn window_gone(&mut self, ctx: &mut dyn WindowCtx, id: WindowId) {
     self.update_activity_timers(ctx);
     ctx.close_window(id);
     if self.windows.is_empty() {
@@ -491,7 +510,7 @@ impl Session {
       && self.term.grid().rows() == usize::from(size.rows)
   }
 
-  fn send_response(&mut self, ctx: &mut dyn WindowCtx) {
+  pub(super) fn send_response(&mut self, ctx: &mut dyn WindowCtx) {
     let reply = self.term.take_response();
     if !reply.is_empty() {
       self.send_input(ctx, &[&reply]);
@@ -600,6 +619,42 @@ impl Session {
 }
 
 impl Tab {
+  /// Read and feed the pty until `deadline` or until it runs dry, returning
+  /// whether anything was fed and whether the pty hung up.
+  #[expect(
+    clippy::absolute_paths,
+    reason = "the pty read uses rustix's explicit platform io type"
+  )]
+  pub(super) fn drain(
+    &mut self,
+    ctx: &mut dyn WindowCtx,
+    deadline: Instant,
+  ) -> (bool, bool) {
+    let mut buf = [0u8; 4096];
+    // Coalesce short output bursts without starving input and repainting
+    // when output is continuous. The level-triggered watch will fire again
+    // if bytes remain unread.
+    let mut fed = false;
+    while Instant::now() < deadline {
+      let Some(session) = self.session.as_ref() else {
+        return (fed, false);
+      };
+      let n = match rustix::io::read(session.pty.master(), &mut buf) {
+        Ok(n) if n > 0 => n,
+        Err(rustix::io::Errno::INTR) => continue,
+        Err(rustix::io::Errno::AGAIN) => break,
+        _ => return (fed, true),
+      };
+      self.feed(ctx, &buf[..n]);
+      fed = true;
+      self.unsaved = true;
+    }
+    if fed {
+      self.apply_resume_reports();
+    }
+    (fed, false)
+  }
+
   pub(super) fn sync_active(&self) -> bool {
     self
       .session
@@ -669,7 +724,7 @@ impl Tab {
 
 /// Drop one tab's loop sources and answer its client, if it has one. Dropping
 /// the session's [`Pty`] stops and reaps the shell.
-fn release_tab(ctx: &mut dyn WindowCtx, mut tab: Tab, code: u8) {
+pub(super) fn release_tab(ctx: &mut dyn WindowCtx, mut tab: Tab, code: u8) {
   for tok in [Some(tab.pty_token), tab.flash_token, tab.sync_token]
     .into_iter()
     .flatten()
@@ -687,7 +742,7 @@ fn release_tab(ctx: &mut dyn WindowCtx, mut tab: Tab, code: u8) {
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[expect(unsafe_code, reason = "glibc's thread-safe allocator trim API")]
-fn trim_idle_heap() {
+pub(super) fn trim_idle_heap() {
   use libc::malloc_trim;
 
   // Scrollback rows and image buffers are gone, but glibc can keep their

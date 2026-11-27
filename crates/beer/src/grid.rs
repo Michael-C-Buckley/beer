@@ -7,6 +7,7 @@ mod layout;
 mod links;
 mod search;
 mod selection;
+mod serialize;
 mod viewport;
 
 use std::{
@@ -327,15 +328,19 @@ impl Line {
   /// memory.
   fn trimmed(mut self) -> Self {
     if !self.wrapped {
-      let len = self
-        .cells
-        .iter()
-        .rposition(|c| !c.is_default_padding())
-        .map_or(0, |p| p + 1);
-      self.cells.truncate(len);
+      self.cells.truncate(self.content_len());
       self.cells.shrink_to_fit();
     }
     self
+  }
+
+  /// Cells up to and including the last one that is not default padding.
+  fn content_len(&self) -> usize {
+    self
+      .cells
+      .iter()
+      .rposition(|c| !c.is_default_padding())
+      .map_or(0, |p| p + 1)
   }
 
   /// Move this row into scrollback as [`Line::trimmed`] would, leaving a row of
