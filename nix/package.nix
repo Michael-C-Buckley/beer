@@ -100,7 +100,7 @@
       homepage = "https://github.com/NotAShelf/beer";
       license = lib.licenses.eupl12;
       maintainers = with lib.maintainers; [NotAShelf];
-      mainProgram = "beer-unwrapped";
+      mainProgram = "beer";
       platforms = lib.platforms.linux;
     };
   });
