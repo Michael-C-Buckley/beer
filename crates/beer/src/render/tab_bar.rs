@@ -117,12 +117,7 @@ impl Renderer {
     active: usize,
   ) {
     let (width, height) = dims;
-    let mut canvas = Canvas {
-      pixels,
-      width,
-      height,
-      blend: self.blend_for(theme),
-    };
+    let mut canvas = Canvas::new(pixels, width, height, self.blend_for(theme));
     let m = self.fonts.metrics();
     let (bx, by, bw, bh) = layout.rect;
     canvas.fill_rect(bx, by, bw, bh, theme.tab_bg);

@@ -12,13 +12,14 @@ mod viewport;
 use std::{
   collections::VecDeque,
   iter,
+  mem,
   num::{NonZeroU16, NonZeroU32},
 };
 
 use beer_protocols::graphics::{PLACEHOLDER, diacritic_value};
 pub use links::UrlHit;
 use search::SearchState;
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Maximum scrollback lines retained for the main screen.
@@ -335,6 +336,50 @@ impl Line {
       self.cells.shrink_to_fit();
     }
     self
+  }
+
+  /// Move this row into scrollback as [`Line::trimmed`] would, leaving a row of
+  /// `blank` copies behind. A hard-broken row's buffer stays on screen and
+  /// only its content is copied out.
+  fn retire(&mut self, blank: &Cell) -> Self {
+    let prompt = self.prompt.take();
+    if self.wrapped {
+      self.wrapped = false;
+      let cols = self.cells.len();
+      let cells =
+        mem::replace(&mut self.cells, Self::filled(cols, blank).cells);
+      return Self {
+        cells,
+        wrapped: true,
+        prompt,
+      };
+    }
+    let (padding_len, printed_space) = self
+      .cells
+      .iter()
+      .rev()
+      .take_while(|cell| cell.is_default_padding())
+      .fold((0, false), |(count, printed), cell| {
+        (count + 1, printed || cell.flags.0 != 0)
+      });
+    let len = self.cells.len() - padding_len;
+    let (content, padding) = self.cells.split_at_mut(len);
+    let cells = content
+      .iter_mut()
+      .map(|cell| mem::replace(cell, blank.plain_copy()))
+      .collect();
+    // Padding without a printed space is `Cell::default()`, so a default
+    // blank can leave it in place.
+    if printed_space || *blank != Cell::default() {
+      for cell in padding {
+        cell.reset(blank);
+      }
+    }
+    Self {
+      cells,
+      wrapped: false,
+      prompt,
+    }
   }
 }
 
@@ -838,9 +883,11 @@ impl Grid {
     let (x, y) = (self.cursor.x, self.cursor.y);
     // Overwriting any cell of a text-sizing block dissolves the whole block,
     // so no orphaned continuation cells are left for the renderer to draw.
-    self.clear_sized_at(x, y);
-    if width == 2 && x + 1 < self.cols {
-      self.clear_sized_at(x + 1, y);
+    if self.has_sized_runs {
+      self.clear_sized_at(x, y);
+      if width == 2 && x + 1 < self.cols {
+        self.clear_sized_at(x + 1, y);
+      }
     }
     let mut flags = self.pen.flags;
     flags.remove(Flags::WIDE_CONT);
@@ -925,7 +972,14 @@ impl Grid {
     cluster.clear();
     cluster.push(cell.c);
     cluster.push_str(marks);
+    let joint = cluster.len();
     cluster.push(next);
+    if marks.is_empty() {
+      let mut cursor = GraphemeCursor::new(joint, cluster.len(), true);
+      if let Ok(boundary) = cursor.is_boundary(cluster, 0) {
+        return !boundary;
+      }
+    }
     cluster.graphemes(true).nth(1).is_none()
   }
 

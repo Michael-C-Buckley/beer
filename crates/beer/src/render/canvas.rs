@@ -120,6 +120,49 @@ fn linear_blend(fg: Rgb, dst: Rgb, coverage: u8, corrected: bool) -> Rgb {
   Rgb(out(0), out(1), out(2))
 }
 
+/// Linear blends already computed for one foreground over one destination
+/// colour, by coverage. Glyph edges repeat the same few pairs across a row.
+struct BlendMemo {
+  pair:   Option<(Rgb, Rgb)>,
+  stamp:  u32,
+  stamps: [u32; 256],
+  blends: [Rgb; 256],
+}
+
+impl BlendMemo {
+  const fn new() -> Self {
+    Self {
+      pair:   None,
+      stamp:  0,
+      stamps: [0; 256],
+      blends: [Rgb(0, 0, 0); 256],
+    }
+  }
+
+  fn get(
+    &mut self,
+    fg: Rgb,
+    dst: Rgb,
+    coverage: u8,
+    blend: impl FnOnce() -> Rgb,
+  ) -> Rgb {
+    if self.pair != Some((fg, dst)) {
+      self.pair = Some((fg, dst));
+      if self.stamp == u32::MAX {
+        self.stamps = [0; 256];
+        self.stamp = 0;
+      }
+      self.stamp += 1;
+    }
+    let slot = usize::from(coverage);
+    if self.stamps[slot] != self.stamp {
+      self.stamps[slot] = self.stamp;
+      self.blends[slot] = blend();
+    }
+    self.blends[slot]
+  }
+}
+
 /// A mutable view over a BGRA pixel buffer.
 pub(super) struct Canvas<'a> {
   pub(super) pixels: &'a mut [u8],
@@ -129,6 +172,7 @@ pub(super) struct Canvas<'a> {
   /// the destination is translucent, since linear blending needs an opaque
   /// destination.
   pub(super) blend:  AlphaBlending,
+  memo:              BlendMemo,
 }
 
 #[expect(
@@ -138,7 +182,22 @@ pub(super) struct Canvas<'a> {
   reason = "canvas coordinates are checked or clamped before indexing the \
             pixel buffer"
 )]
-impl Canvas<'_> {
+impl<'a> Canvas<'a> {
+  pub(super) const fn new(
+    pixels: &'a mut [u8],
+    width: usize,
+    height: usize,
+    blend: AlphaBlending,
+  ) -> Self {
+    Self {
+      pixels,
+      width,
+      height,
+      blend,
+      memo: BlendMemo::new(),
+    }
+  }
+
   const fn index(&self, x: i32, y: i32) -> Option<usize> {
     if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
       return None;
@@ -222,7 +281,9 @@ impl Canvas<'_> {
     }
     let corrected = self.blend == AlphaBlending::LinearCorrected;
     let dst = Rgb(self.pixels[i + 2], self.pixels[i + 1], self.pixels[i]);
-    let out = linear_blend(fg, dst, coverage, corrected);
+    let out = self.memo.get(fg, dst, coverage, || {
+      linear_blend(fg, dst, coverage, corrected)
+    });
     self.pixels[i..i + 4].copy_from_slice(&[out.2, out.1, out.0, 0xFF]);
   }
 
