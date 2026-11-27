@@ -157,7 +157,7 @@ impl Renderer {
           let bg = if is_active {
             theme.tab_active_bg
           } else if layout.layout == TabLayout::Floating {
-            blend_rgb(theme.tab_bg, theme.tab_fg)
+            blend_rgb(theme.tab_bg, theme.tab_active_bg)
           } else {
             theme.tab_bg
           };
