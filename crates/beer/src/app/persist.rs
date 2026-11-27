@@ -40,7 +40,7 @@ struct SavedWindow {
   closed:         Option<u64>,
   active:         usize,
   title_override: Option<String>,
-  font_size:      u32,
+  font_size:      crate::config::FontSize,
   tabs:           Vec<SavedTab>,
 }
 

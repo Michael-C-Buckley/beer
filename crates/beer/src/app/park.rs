@@ -18,14 +18,14 @@ use super::{
   WindowLaunch,
   session::{PTY_READ_BUDGET, release_tab},
 };
-use crate::ipc;
+use crate::{config::FontSize, ipc};
 
 /// A closed window's tabs, waiting for `--reattach`.
 pub(super) struct Parked {
   tabs:           Vec<Tab>,
   active:         usize,
   title_override: Option<String>,
-  font_size:      u32,
+  font_size:      FontSize,
   /// Timer that ends the wait after `detached-lifetime`.
   expiry:         u64,
   closed:         SystemTime,
@@ -34,7 +34,7 @@ pub(super) struct Parked {
 impl Parked {
   pub(super) fn parts_mut(
     &mut self,
-  ) -> (usize, Option<String>, u32, SystemTime, &mut Vec<Tab>) {
+  ) -> (usize, Option<String>, FontSize, SystemTime, &mut Vec<Tab>) {
     (
       self.active,
       self.title_override.clone(),
@@ -91,7 +91,7 @@ impl App {
     tabs: Vec<Tab>,
     active: usize,
     title_override: Option<String>,
-    font_size: u32,
+    font_size: FontSize,
     closed: SystemTime,
   ) -> Parked {
     let expiry = self.alloc_token();

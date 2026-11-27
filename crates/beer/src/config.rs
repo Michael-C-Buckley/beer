@@ -8,7 +8,7 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::{Value, de::Error as TomlError};
 
 /// Top-level configuration. Unknown keys are ignored so a config written for a
@@ -331,8 +331,9 @@ pub struct Colors {
 /// 11pt at 120 dpi on the same 26.6 value kitty computes.
 #[derive(
   Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize,
+  Serialize,
 )]
-#[serde(try_from = "f64")]
+#[serde(try_from = "f64", into = "f64")]
 pub struct FontSize(u32);
 
 impl FontSize {
@@ -353,6 +354,12 @@ impl FontSize {
   #[must_use]
   pub const fn saturating_sub_px(self, px: u32) -> Self {
     Self(self.0.saturating_sub(px.saturating_mul(Self::UNIT)))
+  }
+}
+
+impl From<FontSize> for f64 {
+  fn from(size: FontSize) -> Self {
+    size.px()
   }
 }
 
