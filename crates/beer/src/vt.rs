@@ -10,7 +10,7 @@ use std::{collections::HashMap, io::Write as _, str};
 use beer_protocols::{
   caps::cap_value,
   charset::{Charset, charset, translate},
-  codec::{base64_decode, decode_hex, file_uri_path},
+  codec::{base64_decode, decode_hex, file_uri_host, file_uri_path},
   sgr::{ext_color, underline_from},
   style::prompt_kind,
 };
@@ -19,6 +19,7 @@ use helpers::{
   Dynamic,
   change_rect_blink,
   enc,
+  is_local_host,
   parse_index,
   parse_spec,
   proto,

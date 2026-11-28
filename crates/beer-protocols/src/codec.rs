@@ -114,9 +114,10 @@ pub fn percent_decode(s: &[u8]) -> Vec<u8> {
   out
 }
 
-/// Extract the local path from an OSC 7 `file://host/path` URI, percent-decoding
-/// `%XX` escapes. The host part is ignored (we only spawn locally). Returns
-/// `None` if it is not a usable absolute path.
+/// Extract the path from an OSC 7 `file://host/path` URI, percent-decoding
+/// `%XX` escapes. The host part is dropped; [`file_uri_host`] gives it, to tell
+/// a local directory from one on a remote machine. Returns `None` if it is not
+/// a usable absolute path.
 #[must_use]
 pub fn file_uri_path(uri: &[u8]) -> Option<String> {
   let rest = uri.strip_prefix(b"file://").unwrap_or(uri);
@@ -125,6 +126,17 @@ pub fn file_uri_path(uri: &[u8]) -> Option<String> {
   let path_bytes = percent_decode(&rest[slash..]);
   let path = String::from_utf8(path_bytes).ok()?;
   path.starts_with('/').then_some(path)
+}
+
+/// The host part of an OSC 7 `file://host/path` URI: empty for `file:///path`
+/// or a bare path. Returns `None` if there is no path after it.
+#[must_use]
+pub fn file_uri_host(uri: &[u8]) -> Option<&[u8]> {
+  let Some(rest) = uri.strip_prefix(b"file://") else {
+    return uri.starts_with(b"/").then_some(&b""[..]);
+  };
+  let slash = rest.iter().position(|&b| b == b'/')?;
+  Some(&rest[..slash])
 }
 
 #[cfg(test)]
@@ -164,5 +176,13 @@ mod tests {
       Some("/home/user/my dir")
     );
     assert_eq!(file_uri_path(b"file://host").as_deref(), None);
+  }
+
+  #[test]
+  fn file_uri_host_splits_authority() {
+    assert_eq!(file_uri_host(b"file://hermes/home/u"), Some(&b"hermes"[..]));
+    assert_eq!(file_uri_host(b"file:///home/u"), Some(&b""[..]));
+    assert_eq!(file_uri_host(b"/home/u"), Some(&b""[..]));
+    assert_eq!(file_uri_host(b"file://host"), None);
   }
 }

@@ -532,8 +532,14 @@ fn osc_progress_tracks_neovim_state_without_notifying() {
 #[test]
 fn osc7_tracks_cwd_and_decodes_percent() {
   let mut t = Term::new(20, 1);
-  feed(&mut t, b"\x1b]7;file://hermes/home/user/my%20dir\x07");
+  feed(&mut t, b"\x1b]7;file://localhost/home/user/my%20dir\x07");
   assert_eq!(t.cwd(), Some("/home/user/my dir"));
+  // A directory on another machine (a shell over SSH) is not ours to spawn
+  // in.
+  feed(&mut t, b"\x1b]7;file://remote.invalid/srv/app\x07");
+  assert_eq!(t.cwd(), None);
+  feed(&mut t, b"\x1b]7;file:///tmp\x07");
+  assert_eq!(t.cwd(), Some("/tmp"));
   // A non-file or relative URI leaves the previous value untouched? It
   // simply does not match a path, so cwd stays None here.
   let mut t2 = Term::new(20, 1);

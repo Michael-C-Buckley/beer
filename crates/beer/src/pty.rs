@@ -144,8 +144,14 @@ impl Pty {
       .stdin(Stdio::from(stdin))
       .stdout(Stdio::from(stdout))
       .stderr(Stdio::from(stderr));
+    // A directory that has gone away (or never existed here) would fail the
+    // spawn outright; start in the inherited one instead.
     if let Some(dir) = cwd {
-      cmd.current_dir(dir);
+      if dir.is_dir() {
+        cmd.current_dir(dir);
+      } else {
+        tracing::warn!("cwd {dir:?} is not a directory; ignoring it");
+      }
     }
     // A daemon client forwards its environment; apply it first so the child
     // sees the client's session, then let beer's own invariants win over it.

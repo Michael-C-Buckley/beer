@@ -18,7 +18,9 @@ use super::{
   Term,
   base64_decode,
   charset,
+  file_uri_host,
   file_uri_path,
+  is_local_host,
   n,
   osc_text,
   parse_index,
@@ -309,10 +311,14 @@ impl Perform for Term {
           self.resume_reports.push(body.to_vec());
         }
       },
-      // OSC 7: the shell reports its cwd as a `file://host/path` URI.
+      // OSC 7: the shell reports its cwd as a `file://host/path` URI. One
+      // from another host (a shell over SSH) names no local directory.
       Some(&n) if n == b"7" => {
         if let Some(uri) = params.get(1) {
-          self.cwd = file_uri_path(uri);
+          self.cwd = file_uri_host(uri)
+            .is_some_and(is_local_host)
+            .then(|| file_uri_path(uri))
+            .flatten();
         }
       },
       // OSC 133: shell-integration prompt marks (A/B/C/D). `D` may carry the
