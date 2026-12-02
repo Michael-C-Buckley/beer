@@ -27,14 +27,14 @@ beer-wayland   = { path = "crates/beer-wayland", version = "0.17.0" }
 
 # Other dependencies
 caress = "0.3.0"
-jiff = { version = "1.0.1", default-features = false, features = [ "std" ] }
+jiff = { version = "1.1.0", default-features = false, features = [ "std" ] }
 calloop = { version = "0.14.5", features = [ "signals" ] }
 calloop-wayland-source = "0.4.1"
 criterion = { version = "0.8.2", default-features = false, features = [ "cargo_bench_support" ] }
 flate2 = "1.1.11"
 flub = "0.1.0"
 fontconfig = "0.11.0"
-fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.1" }
+fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.2" }
 freetype-rs = "0.38.0"
 harfbuzz_rs_now = "2.3.2"
 image = { version = "0.25.10", default-features = false, features = [
@@ -45,8 +45,8 @@ image = { version = "0.25.10", default-features = false, features = [
   "webp",
 ] }
 libc = "0.2.191"
-lru = "0.19.0"
-memmap2 = "0.9.11"
+lru = "0.19.2"
+memmap2 = "0.9.12"
 misstep = "0.4.1"
 pound = "0.6.1"
 rustix = { version = "1.1.6", features = [
@@ -61,8 +61,8 @@ rustix = { version = "1.1.6", features = [
 ] }
 serde = { version = "1.0.229", features = [ "derive" ] }
 serde_ignored = "0.1.14"
-sha2 = { version = "0.10.9", default-features = false }
-toml = "1.2.1"
+sha2 = { version = "0.11.3", default-features = false }
+toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = [ "env-filter" ] }
 unicode-width = "0.2.3"
