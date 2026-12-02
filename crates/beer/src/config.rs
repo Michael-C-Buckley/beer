@@ -330,7 +330,15 @@ pub struct Colors {
 /// cache. Finer steps than `FreeType`'s 1/64 keep a scaled point size such as
 /// 11pt at 120 dpi on the same 26.6 value kitty computes.
 #[derive(
-  Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize,
+  Debug,
+  Clone,
+  Copy,
+  PartialEq,
+  Eq,
+  PartialOrd,
+  Ord,
+  Hash,
+  Deserialize,
   Serialize,
 )]
 #[serde(try_from = "f64", into = "f64")]

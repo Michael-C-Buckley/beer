@@ -537,9 +537,17 @@ mod tests {
     // bash prints PS0 to stderr, so read both through one pipe to keep the
     // marks in order.
     let (mut reader, writer) = io::pipe().expect("pipe");
+    // Piped stdio does not stop an interactive shell from opening /dev/tty.
+    // A new session detaches it and still gives the drain its own group.
+    // SAFETY: setsid is async-signal-safe and runs only in the child.
+    unsafe {
+      cmd.pre_exec(|| {
+        rustix::process::setsid()?;
+        Ok(())
+      });
+    }
     let mut child = cmd
       .arg("-i")
-      .process_group(0)
       .stdin(Stdio::piped())
       .stdout(writer.try_clone().expect("dup pipe"))
       .stderr(writer)
@@ -606,9 +614,8 @@ mod tests {
     let mut grace = None::<Instant>;
     loop {
       if grace.is_none() && Instant::now() >= deadline {
-        // SAFETY: the caller started the child with `process_group`, so the
-        // negative pid addresses its whole group, forked pipe-holders
-        // included.
+        // SAFETY: the caller makes the child a group leader, so the negative
+        // pid addresses its group, including forked pipe-holders.
         unsafe {
           libc::kill(-child.id().cast_signed(), libc::SIGKILL);
         }
