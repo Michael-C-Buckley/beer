@@ -276,6 +276,8 @@ struct WinState {
   bar_scroll:       f64,
   /// Logical-pixel scroll distance not yet emitted as terminal lines.
   scroll_pending:   f64,
+  /// Fractional wheel motion not yet emitted as a zoom step, in 120ths.
+  zoom_pending:     i32,
   /// Whether the pointer is currently hidden because the user is typing.
   pointer_hidden:   bool,
   hovered_link:     Option<NonZeroU16>,
@@ -332,6 +334,7 @@ impl WinState {
       bar_hovered: false,
       bar_scroll: 0.0,
       scroll_pending: 0.0,
+      zoom_pending: 0,
       pointer_hidden: false,
       hovered_link: None,
       selection_press: None,
