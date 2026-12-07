@@ -76,6 +76,19 @@ fn scroll_lines(
   lines as isize
 }
 
+#[expect(
+  clippy::cast_possible_truncation,
+  reason = "discrete wheel motion is rounded back to integer 120ths of a notch"
+)]
+fn wheel_zoom_steps(pending: &mut i32, dy: f64) -> i32 {
+  const UNITS_PER_NOTCH: i32 = 120;
+  // Up is negative in pointer coordinates but increases the font size.
+  let units = (dy * f64::from(UNITS_PER_NOTCH)).round() as i32;
+  let total = pending.saturating_sub(units);
+  *pending = total % UNITS_PER_NOTCH;
+  total / UNITS_PER_NOTCH
+}
+
 impl App {
   pub(super) fn on_pointer_event(
     &mut self,
@@ -163,6 +176,25 @@ impl App {
       },
       PointerEvent::Axis { x, y, scroll } => {
         if scroll.dy == 0.0 {
+          return;
+        }
+        let mods = self.modifiers;
+        if scroll.discrete
+          && mods.ctrl
+          && !mods.shift
+          && !mods.alt
+          && !mods.logo
+        {
+          let win = &mut self.windows[idx];
+          let steps = wheel_zoom_steps(&mut win.zoom_pending, scroll.dy);
+          if steps != 0 {
+            let size = if steps > 0 {
+              win.font_size.saturating_add_px(steps.unsigned_abs())
+            } else {
+              win.font_size.saturating_sub_px(steps.unsigned_abs())
+            };
+            self.change_font_size(ctx, idx, size);
+          }
           return;
         }
         if self.on_tab_bar(idx, x, y) {
@@ -696,7 +728,7 @@ impl App {
 mod tests {
   use std::iter::repeat_with;
 
-  use super::{Scroll, crossed_drag_threshold, scroll_lines};
+  use super::{Scroll, crossed_drag_threshold, scroll_lines, wheel_zoom_steps};
 
   fn smooth(dy: f64) -> Scroll {
     Scroll {
@@ -754,5 +786,20 @@ mod tests {
     assert_eq!(scroll_lines(&mut pending, smooth(20.0), 21.0, 1.0), 0);
     assert_eq!(scroll_lines(&mut pending, wheel, 21.0, 0.0), 0);
     assert_eq!(scroll_lines(&mut pending, smooth(1.0), 21.0, 1.0), 0);
+  }
+
+  #[test]
+  fn fractional_wheel_notches_accumulate_into_zoom_steps() {
+    let mut pending = 0;
+    for (wheel_delta, expected_step) in [(-0.1, 1), (0.1, -1)] {
+      for _ in 0..9 {
+        assert_eq!(wheel_zoom_steps(&mut pending, wheel_delta), 0);
+      }
+      assert_eq!(wheel_zoom_steps(&mut pending, wheel_delta), expected_step);
+      assert_eq!(pending, 0);
+    }
+    assert_eq!(wheel_zoom_steps(&mut pending, -2.5), 2);
+    assert_eq!(wheel_zoom_steps(&mut pending, 0.5), 0);
+    assert_eq!(pending, 0);
   }
 }
