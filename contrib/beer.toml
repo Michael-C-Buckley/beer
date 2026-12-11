@@ -104,6 +104,7 @@
 
 # [shell-integration]
 # enabled = true
+# ssh-terminfo = false # wrap ssh to install beer's terminfo on the host (bash, zsh, fish)
 # pipe-command = [  ] # target of the pipe-command-output action, e.g. ["less"]
 
 # [url]

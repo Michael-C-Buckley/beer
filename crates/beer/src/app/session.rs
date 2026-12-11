@@ -110,6 +110,7 @@ impl App {
       command: &command,
       window_id: window_number,
       shell_integration: self.config.shell_integration.enabled,
+      ssh_terminfo: self.config.shell_integration.ssh_terminfo,
       resume_token: resume_token.as_deref(),
     }) {
       Ok(pty) => pty,
