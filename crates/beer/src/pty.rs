@@ -60,6 +60,8 @@ pub struct SpawnOptions<'a> {
   pub command:           &'a [String],
   pub window_id:         u64,
   pub shell_integration: bool,
+  /// Ask the shell integration to wrap `ssh` so it installs beer's terminfo.
+  pub ssh_terminfo:      bool,
   /// `OSC7577_TOKEN` for the child, which advertises Program Resume.
   pub resume_token:      Option<&'a str>,
 }
@@ -90,6 +92,7 @@ impl Pty {
       command,
       window_id,
       shell_integration,
+      ssh_terminfo,
       resume_token,
     } = options;
     let master =
@@ -158,6 +161,8 @@ impl Pty {
     for (k, v) in env {
       cmd.env(k, v);
     }
+    let term =
+      resolve_term(term, &mut terminfo_probe(env, cmd.get_current_dir()));
     cmd.env("TERM", term)
             .env("COLORTERM", "truecolor")
             // Advertise Kitty graphics protocol compatibility. Yazi (and other
@@ -169,9 +174,13 @@ impl Pty {
             .env_remove("COLUMNS")
             .env_remove("LINES")
             .env_remove("TERMCAP")
-            .env_remove("OSC7577_TOKEN");
+            .env_remove("OSC7577_TOKEN")
+            .env_remove("BEER_SSH_TERMINFO");
     if let Some(token) = resume_token {
       cmd.env("OSC7577_TOKEN", token);
+    }
+    if ssh_terminfo && command.is_empty() && shell_integration {
+      cmd.env("BEER_SSH_TERMINFO", SSH_TERMINFO);
     }
 
     // Clear the mask so terminal-generated SIGINT and SIGQUIT reach the job.
@@ -257,6 +266,7 @@ impl Pty {
 const BASH_INTEGRATION: &str = include_str!("../shell/beer.bash");
 const ZSH_INTEGRATION: &str = include_str!("../shell/beer.zsh");
 const FISH_INTEGRATION: &str = include_str!("../shell/beer.fish");
+const SSH_TERMINFO: &str = include_str!("../shell/ssh-terminfo.sh");
 
 fn configure_shell_integration(shell: &OsStr, command: &mut Command) {
   let name = Path::new(shell)
@@ -428,6 +438,51 @@ fn passwd_shell() -> Option<OsString> {
   }
 }
 
+/// What `TERM` falls back to when beer's own terminfo entry can't be found.
+const FALLBACK_TERM: &str = "xterm-256color";
+
+/// Ask ncurses where the child will run instead of guessing its database
+/// layout. Resolve the tool itself using Beer's PATH, not the forwarded PATH.
+fn terminfo_probe(
+  child_env: &[(String, String)],
+  cwd: Option<&Path>,
+) -> Command {
+  let mut probe = Command::new("infocmp");
+  probe
+    .arg("-x")
+    .env_remove("TERMCAP")
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+  if let Some(cwd) = cwd {
+    probe.current_dir(cwd);
+  }
+  for (key, value) in child_env {
+    if matches!(key.as_str(), "HOME" | "TERMINFO" | "TERMINFO_DIRS") {
+      probe.env(key, value);
+    }
+  }
+  probe
+}
+
+fn resolve_term<'a>(term: &'a str, probe: &mut Command) -> &'a str {
+  if !matches!(term, "beer" | "beer-256color") {
+    return term;
+  }
+  if probe
+    .arg(term)
+    .status()
+    .is_ok_and(|status| status.success())
+  {
+    term
+  } else {
+    tracing::warn!(
+      "no usable terminfo entry for {term}; using {FALLBACK_TERM}"
+    );
+    FALLBACK_TERM
+  }
+}
+
 /// Login-shell `argv[0]` is the shell's basename with a leading `-`.
 fn login_argv0(shell: &OsStr) -> OsString {
   let name = Path::new(shell)
@@ -453,6 +508,40 @@ mod tests {
     assert_eq!(login_argv0(OsStr::new("/usr/bin/bash")), "-bash");
     assert_eq!(login_argv0(OsStr::new("zsh")), "-zsh");
     assert_eq!(login_argv0(OsStr::new("")), "-sh");
+  }
+
+  #[test]
+  fn term_requires_a_usable_entry_in_the_child_directory() {
+    let root = std::env::temp_dir()
+      .join(format!("beer-terminfo-{}", std::process::id()));
+    fs::create_dir(&root).expect("create test directory");
+    let db = root.join("db");
+    fs::create_dir_all(db.join("b")).expect("create test database");
+    let resolve = |term| {
+      let mut probe = terminfo_probe(&[], Some(&root));
+      // Restrict the search to the fixture even if Beer is installed globally.
+      probe.args(["-A", "db"]);
+      resolve_term(term, &mut probe)
+    };
+    assert_eq!(resolve("foot"), "foot");
+    assert_eq!(resolve("beer"), FALLBACK_TERM);
+    fs::write(db.join("b/beer"), b"").expect("write invalid entry");
+    assert_eq!(resolve("beer"), FALLBACK_TERM);
+
+    let source =
+      concat!(env!("CARGO_MANIFEST_DIR"), "/../../terminfo/beer.info");
+    assert!(
+      Command::new("tic")
+        .args(["-x", "-o"])
+        .arg(&db)
+        .arg(source)
+        .status()
+        .expect("run tic")
+        .success()
+    );
+    assert_eq!(resolve("beer"), "beer");
+    assert_eq!(resolve("beer-256color"), "beer-256color");
+    fs::remove_dir_all(&root).expect("remove test directory");
   }
 
   #[test]
@@ -492,6 +581,7 @@ mod tests {
       command:           &command,
       window_id:         1,
       shell_integration: false,
+      ssh_terminfo:      false,
       resume_token:      None,
     });
 

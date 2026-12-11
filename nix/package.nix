@@ -14,6 +14,7 @@
   # Doc gen & terminfo
   ncurses,
   scdoc,
+  openssh,
 }: let
   cargoTOML = lib.importTOML ../Cargo.toml;
 
@@ -56,6 +57,7 @@
       scdoc # man page generation
       installShellFiles # installManPage
     ];
+    nativeCheckInputs = [openssh];
 
     buildInputs = [
       libxkbcommon

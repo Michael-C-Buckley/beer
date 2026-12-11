@@ -13,3 +13,11 @@ end
 function __beer_preexec --on-event fish_preexec
     printf '\e]133;C\e\\\\'
 end
+
+if test -n "$BEER_SSH_TERMINFO"
+    set -g __beer_ssh_terminfo $BEER_SSH_TERMINFO
+    function ssh --wraps ssh
+        /bin/sh -c "$__beer_ssh_terminfo" beer-ssh $argv
+    end
+end
+set -e BEER_SSH_TERMINFO

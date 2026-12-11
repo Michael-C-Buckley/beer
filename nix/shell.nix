@@ -10,6 +10,7 @@
   cargo-deny,
   cargo-nextest,
   ncurses,
+  openssh,
   scdoc,
   libxkbcommon,
   freetype,
@@ -34,6 +35,7 @@ mkShell {
     cargo-nextest
 
     ncurses # tic, to compile the terminfo entry
+    openssh # SSH terminfo regression
     scdoc # generate configuration and theme man pages from doc/*.scd
   ];
 

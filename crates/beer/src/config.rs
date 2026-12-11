@@ -225,6 +225,10 @@ impl Default for Mouse {
 pub struct ShellIntegration {
   /// Automatically install prompt and cwd reporting in supported shells.
   pub enabled:      bool,
+  /// Wrap `ssh` in the shell so hosts you connect to get beer's terminfo
+  /// entry installed (falling back to `xterm-256color` when that fails).
+  /// Needs `enabled`, and a bash, zsh or fish shell. Off by default.
+  pub ssh_terminfo: bool,
   /// Command the `pipe-command-output` binding feeds the last command's
   /// output to on stdin (argv form, e.g. `["less"]`). Empty disables it.
   pub pipe_command: Vec<String>,
@@ -234,6 +238,7 @@ impl Default for ShellIntegration {
   fn default() -> Self {
     Self {
       enabled:      true,
+      ssh_terminfo: false,
       pipe_command: Vec::new(),
     }
   }

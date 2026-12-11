@@ -29,3 +29,11 @@ __beer_preexec() {
 
 add-zsh-hook precmd __beer_precmd
 add-zsh-hook preexec __beer_preexec
+
+if [[ -n ${BEER_SSH_TERMINFO:-} ]]; then
+  __beer_ssh_terminfo=$BEER_SSH_TERMINFO
+  function ssh {
+    /bin/sh -c "$__beer_ssh_terminfo" beer-ssh "$@"
+  }
+fi
+unset BEER_SSH_TERMINFO

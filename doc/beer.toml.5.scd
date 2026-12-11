@@ -98,8 +98,12 @@ channel).
 
 *term* = _string_
 	The _TERM_ value exported to child processes. Default _beer_, which uses
-	the bundled terminfo entry. Set this to _"xterm-256color"_ when running
-	programs on systems without the _beer_ entry, such as remote SSH hosts.
+	the bundled terminfo entry. Beer uses *infocmp*(1) to verify that _beer_
+	or _beer-256color_ is usable from the child's environment and working
+	directory. If the check fails, Beer logs a warning and uses
+	_xterm-256color_ instead. Other values are used as is. Remote hosts need
+	the entry too: see *[shell-integration]* _ssh-terminfo_, or install the
+	package's _terminfo_ output there.
 
 *app-id* = _string_
 	Wayland _app_id_ for the toplevel, used by the compositor for grouping,
@@ -401,6 +405,18 @@ Behaviour driven by *OSC 7* (cwd) and *OSC 133* (prompt) marks.
 	Install the built-in Bash, Zsh, or Fish hook, which reports the working
 	directory and marks prompts, command output and exit codes. Default _true_.
 	Arbitrary commands are never modified.
+
+*ssh-terminfo* = _bool_
+	Wrap *ssh* in Bash, Zsh, or Fish to check for the Beer terminfo entry
+	before a login that requests a PTY. If the entry is missing, the wrapper
+	tries to install it with *tic*(1) on the remote host. The login keeps the
+	configured Beer terminal name only if the remote check confirms the entry
+	is usable. Otherwise, it uses _xterm-256color_. The probe opens a separate
+	connection without multiplexing. The login uses the user's SSH settings.
+	Explicit remote commands that request a PTY use _xterm-256color_ without
+	an install attempt. Non-PTY sessions, forwarding, and terminal names
+	other than _beer_ and _beer-256color_ are left unchanged.
+	Needs *enabled*. Default _false_.
 
 *pipe-command* = _[argv]_
 	Command the _pipe-command-output_ binding feeds the last command's output

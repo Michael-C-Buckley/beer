@@ -39,3 +39,11 @@ __beer_prompt() {
 
 PROMPT_COMMAND="__beer_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
 PS0="${PS0}\e]133;C\e\\\\"
+
+if [[ -n ${BEER_SSH_TERMINFO:-} ]]; then
+  __beer_ssh_terminfo=$BEER_SSH_TERMINFO
+  function ssh {
+    /bin/sh -c "$__beer_ssh_terminfo" beer-ssh "$@"
+  }
+fi
+unset BEER_SSH_TERMINFO
