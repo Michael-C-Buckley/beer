@@ -21,6 +21,11 @@
     pname = "beer";
     version = cargoTOML.workspace.package.version;
 
+    # This is so that remote hosts (e.g., a NixOS server you ssh into) can install our
+    # terminfo without pulling in the full terminal and its entire goddamn graphics stack.
+    # Used as `environment.systemPackages = [ beer.terminfo ];`
+    outputs = ["out" "terminfo"];
+
     src = let
       fs = lib.fileset;
       s = ../.;
@@ -61,8 +66,13 @@
 
     postInstall =
       ''
-        mkdir -p "$out/share/terminfo"
-        tic -x -o "$out/share/terminfo" terminfo/beer.info
+        # Hashed layout (share/terminfo/b/beer and the beer-256color alias).
+        # Little bit of compatibility until we can get ncurses to recognize Beer
+        # as a real terminal emulator.
+        mkdir -p "$terminfo/share/terminfo"
+        tic -x -o "$terminfo/share/terminfo" terminfo/beer.info
+        mkdir -p "$out/share"
+        ln -s "$terminfo/share/terminfo" "$out/share/terminfo"
 
         # Generate the operational, configuration, and theme manuals with scdoc.
         # XXX: as far as I understand, xtask requires the canExecute line whereas
@@ -113,8 +123,14 @@ in
     nativeBuildInputs = [makeBinaryWrapper];
     postBuild = ''
       wrapProgram "$out/bin/beer" \
-        --prefix TERMINFO_DIRS : "${unwrapped}/share/terminfo"
+        --prefix TERMINFO_DIRS : "${unwrapped.terminfo}/share/terminfo" \
+        --suffix PATH : "${lib.makeBinPath [ncurses]}"
     '';
 
-    passthru = {inherit unwrapped;};
+    passthru = {
+      inherit unwrapped;
+
+      # Only the compiled terminfo entry, for hosts you ssh into.
+      inherit (unwrapped) terminfo;
+    };
   }
