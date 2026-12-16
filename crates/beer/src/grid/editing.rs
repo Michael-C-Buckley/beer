@@ -187,6 +187,26 @@ impl Grid {
     self.wrap_pending = false;
   }
 
+  /// CHT: move forward `n` tab stops, stopping at the last column.
+  pub fn forward_tab(&mut self, n: usize) {
+    for _ in 0..n.min(self.cols) {
+      self.tab();
+    }
+  }
+
+  /// CBT: move back `n` tab stops, stopping at column 0.
+  pub fn back_tab(&mut self, n: usize) {
+    let mut x = self.cursor.x.min(self.cols - 1);
+    for _ in 0..n {
+      x = self.tabs[..x].iter().rposition(|&t| t).unwrap_or(0);
+      if x == 0 {
+        break;
+      }
+    }
+    self.cursor.x = x;
+    self.wrap_pending = false;
+  }
+
   pub fn set_tab(&mut self) {
     if self.cursor.x < self.cols {
       self.tabs[self.cursor.x] = true;

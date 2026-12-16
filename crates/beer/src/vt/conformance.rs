@@ -205,6 +205,28 @@ fn hts_and_tbc_edit_tab_stops() {
 }
 
 #[test]
+fn cbt_moves_back_over_tab_stops() {
+  let mut t = Term::new(30, 1);
+  feed(&mut t, b"\x1b[20G\x1b[Z"); // col 20 -> stop at 16
+  assert_eq!(t.grid().cursor().0, 16);
+  feed(&mut t, b"\x1b[2Z"); // 16 -> 8 -> 0
+  assert_eq!(t.grid().cursor().0, 0);
+  feed(&mut t, b"\x1b[Z"); // already at the left edge
+  assert_eq!(t.grid().cursor().0, 0);
+}
+
+#[test]
+fn cht_moves_forward_over_tab_stops() {
+  let mut t = Term::new(30, 1);
+  feed(&mut t, b"\x1b[I");
+  assert_eq!(t.grid().cursor().0, 8);
+  feed(&mut t, b"\x1b[2I");
+  assert_eq!(t.grid().cursor().0, 24);
+  feed(&mut t, b"\x1b[5I"); // clamps at the last column
+  assert_eq!(t.grid().cursor().0, 29);
+}
+
+#[test]
 fn sgr_sets_and_resets_flags() {
   let t = term(10, 1, b"\x1b[1;3;4mX\x1b[0mY");
   let x = t.grid().cell(0, 0);

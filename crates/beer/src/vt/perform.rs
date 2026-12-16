@@ -160,6 +160,8 @@ impl Perform for Term {
         self.grid.carriage_return();
       },
       'G' | '`' => self.grid.move_to_col(n(params, 0, 1) - 1),
+      'I' => self.grid.forward_tab(n(params, 0, 1)),
+      'Z' => self.grid.back_tab(n(params, 0, 1)),
       'd' => self.grid.move_to_row(n(params, 0, 1) - 1),
       'H' | 'f' => self.grid.move_to(n(params, 1, 1) - 1, n(params, 0, 1) - 1),
       'J' => self.grid.erase_display(raw(params, 0)),
