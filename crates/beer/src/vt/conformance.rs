@@ -295,6 +295,28 @@ fn cha_is_margin_relative_in_origin_mode() {
 }
 
 #[test]
+fn cuu_cud_stop_at_scroll_region_margins() {
+  let mut t = Term::new(10, 8);
+  feed(&mut t, b"\x1b[3;5r"); // rows 3..=5 (1-based): top=2, bottom=4
+  feed(&mut t, b"\x1b[4;1H\x1b[99A");
+  assert_eq!(t.grid().cursor().1, 2);
+  feed(&mut t, b"\x1b[99B");
+  assert_eq!(t.grid().cursor().1, 4);
+
+  // Below the region CUU stops at the top margin; above it CUD at the bottom.
+  feed(&mut t, b"\x1b[7;1H\x1b[99A");
+  assert_eq!(t.grid().cursor().1, 2);
+  feed(&mut t, b"\x1b[1;1H\x1b[99B");
+  assert_eq!(t.grid().cursor().1, 4);
+
+  // Outside the region on the far side, motion runs to the screen edge.
+  feed(&mut t, b"\x1b[7;1H\x1b[99B");
+  assert_eq!(t.grid().cursor().1, 7);
+  feed(&mut t, b"\x1b[2;1H\x1b[99A");
+  assert_eq!(t.grid().cursor().1, 0);
+}
+
+#[test]
 fn sgr_sets_and_resets_flags() {
   let t = term(10, 1, b"\x1b[1;3;4mX\x1b[0mY");
   let x = t.grid().cell(0, 0);

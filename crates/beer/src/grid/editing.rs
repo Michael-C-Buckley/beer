@@ -111,15 +111,21 @@ impl Grid {
     self.wrap_pending = false;
   }
 
+  /// CUU: stops at the top margin, or the first row when already above it.
   pub fn cursor_up(&mut self, n: usize) {
-    let (rt, _) = self.region();
-    self.cursor.y = self.cursor.y.saturating_sub(n).max(rt);
+    let top = if self.cursor.y >= self.top { self.top } else { 0 };
+    self.cursor.y = self.cursor.y.saturating_sub(n).max(top);
     self.wrap_pending = false;
   }
 
+  /// CUD: stops at the bottom margin, or the last row when already below it.
   pub fn cursor_down(&mut self, n: usize) {
-    let (_, rb) = self.region();
-    self.cursor.y = (self.cursor.y + n).min(rb);
+    let bottom = if self.cursor.y <= self.bottom {
+      self.bottom
+    } else {
+      self.rows - 1
+    };
+    self.cursor.y = (self.cursor.y + n).min(bottom);
     self.wrap_pending = false;
   }
 
