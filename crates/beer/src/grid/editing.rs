@@ -98,8 +98,10 @@ impl Grid {
     self.wrap_pending = false;
   }
 
+  /// CHA/HPA: absolute column, relative to the left margin in origin mode.
   pub fn move_to_col(&mut self, x: usize) {
-    self.cursor.x = x.min(self.cols - 1);
+    let (cl, cr) = self.hregion();
+    self.cursor.x = (x + cl).min(cr).max(cl);
     self.wrap_pending = false;
   }
 
@@ -121,13 +123,17 @@ impl Grid {
     self.wrap_pending = false;
   }
 
+  /// CUF: stops at the right margin when the cursor is inside an enabled
+  /// left/right region, else at the last column.
   pub fn cursor_fwd(&mut self, n: usize) {
-    self.cursor.x = (self.cursor.x + n).min(self.cols - 1);
+    self.cursor.x = (self.cursor.x + n).min(self.right_edge() - 1);
     self.wrap_pending = false;
   }
 
-  pub const fn cursor_back(&mut self, n: usize) {
-    self.cursor.x = self.cursor.x.saturating_sub(n);
+  /// CUB: stops at the left margin when the cursor is inside an enabled
+  /// left/right region, else at column 0.
+  pub fn cursor_back(&mut self, n: usize) {
+    self.cursor.x = self.cursor.x.saturating_sub(n).max(self.left_edge());
     self.wrap_pending = false;
   }
 
@@ -142,14 +148,15 @@ impl Grid {
     self.wrap_pending = false;
   }
 
+  /// CR: the left margin when the cursor is inside an enabled left/right
+  /// region, else column 0.
   pub const fn carriage_return(&mut self) {
-    self.cursor.x = 0;
+    self.cursor.x = self.left_edge();
     self.wrap_pending = false;
   }
 
-  pub const fn backspace(&mut self) {
-    self.cursor.x = self.cursor.x.saturating_sub(1);
-    self.wrap_pending = false;
+  pub fn backspace(&mut self) {
+    self.cursor_back(1);
   }
 
   /// LF/VT/FF: move down one row, scrolling at the region bottom.
@@ -178,28 +185,36 @@ impl Grid {
     self.line_feed();
   }
 
+  /// HT: advance to the next tab stop, stopping at the right margin when the
+  /// cursor is inside an enabled left/right region, else the last column.
   pub fn tab(&mut self) {
+    let end = self.right_edge();
     let mut x = self.cursor.x + 1;
-    while x < self.cols && !self.tabs[x] {
+    while x < end && !self.tabs[x] {
       x += 1;
     }
-    self.cursor.x = x.min(self.cols - 1);
+    self.cursor.x = x.min(end - 1);
     self.wrap_pending = false;
   }
 
-  /// CHT: move forward `n` tab stops, stopping at the last column.
+  /// CHT: move forward `n` tab stops, bounded like [`Grid::tab`].
   pub fn forward_tab(&mut self, n: usize) {
     for _ in 0..n.min(self.cols) {
       self.tab();
     }
   }
 
-  /// CBT: move back `n` tab stops, stopping at column 0.
+  /// CBT: move back `n` tab stops, stopping at the left margin when the cursor
+  /// is inside an enabled left/right region, else column 0.
   pub fn back_tab(&mut self, n: usize) {
+    let floor = self.left_edge();
     let mut x = self.cursor.x.min(self.cols - 1);
     for _ in 0..n {
-      x = self.tabs[..x].iter().rposition(|&t| t).unwrap_or(0);
-      if x == 0 {
+      x = self.tabs[floor..x]
+        .iter()
+        .rposition(|&t| t)
+        .map_or(floor, |i| floor + i);
+      if x == floor {
         break;
       }
     }
