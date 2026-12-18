@@ -50,7 +50,9 @@ pub fn encode(
     Keysym::BackSpace => {
       prefix_alt(if mods.ctrl { b"\x08" } else { b"\x7f" }, mods)
     },
+    // xkb reports Shift+Tab as `ISO_Left_Tab`.
     Keysym::Tab if mods.shift => b"\x1b[Z".to_vec(),
+    Keysym::ISO_Left_Tab => b"\x1b[Z".to_vec(),
     Keysym::Tab => b"\t".to_vec(),
     Keysym::Escape => b"\x1b".to_vec(),
 
@@ -539,6 +541,16 @@ mod tests {
       alt,
       shift,
       ..NONE
+    }
+  }
+
+  #[test]
+  fn shift_tab_sends_backtab() {
+    for keysym in [Keysym::Tab, Keysym::ISO_Left_Tab] {
+      assert_eq!(
+        encode(&key(keysym, None), mods(false, true, false), false, false),
+        Some(b"\x1b[Z".to_vec())
+      );
     }
   }
 

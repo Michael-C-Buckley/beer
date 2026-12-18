@@ -205,6 +205,118 @@ fn hts_and_tbc_edit_tab_stops() {
 }
 
 #[test]
+fn cbt_moves_back_over_tab_stops() {
+  let mut t = Term::new(30, 1);
+  feed(&mut t, b"\x1b[20G\x1b[Z"); // col 20 -> stop at 16
+  assert_eq!(t.grid().cursor().0, 16);
+  feed(&mut t, b"\x1b[2Z"); // 16 -> 8 -> 0
+  assert_eq!(t.grid().cursor().0, 0);
+  feed(&mut t, b"\x1b[Z"); // already at the left edge
+  assert_eq!(t.grid().cursor().0, 0);
+}
+
+#[test]
+fn cht_moves_forward_over_tab_stops() {
+  let mut t = Term::new(30, 1);
+  feed(&mut t, b"\x1b[I");
+  assert_eq!(t.grid().cursor().0, 8);
+  feed(&mut t, b"\x1b[2I");
+  assert_eq!(t.grid().cursor().0, 24);
+  feed(&mut t, b"\x1b[5I"); // clamps at the last column
+  assert_eq!(t.grid().cursor().0, 29);
+}
+
+#[test]
+fn cht_and_cbt_respect_left_right_margins() {
+  let mut t = Term::new(30, 1);
+  // Margins at columns 5..=20 (1-based): left=4, right=19.
+  feed(&mut t, b"\x1b[?69h\x1b[5;20s");
+  feed(&mut t, b"\x1b[10G\x1b[I"); // inside: 9 -> stop at 16
+  assert_eq!(t.grid().cursor().0, 16);
+  feed(&mut t, b"\x1b[5I"); // clamps to the right margin
+  assert_eq!(t.grid().cursor().0, 19);
+  feed(&mut t, b"\x1b[Z"); // 19 -> 16
+  assert_eq!(t.grid().cursor().0, 16);
+  feed(&mut t, b"\x1b[5Z"); // clamps to the left margin
+  assert_eq!(t.grid().cursor().0, 4);
+
+  // Outside the margins the full width applies.
+  feed(&mut t, b"\x1b[23G\x1b[I");
+  assert_eq!(t.grid().cursor().0, 24);
+  feed(&mut t, b"\x1b[3G\x1b[Z");
+  assert_eq!(t.grid().cursor().0, 0);
+}
+
+#[test]
+fn ht_stops_at_right_margin() {
+  let mut t = Term::new(30, 1);
+  feed(&mut t, b"\x1b[?69h\x1b[5;12s\x1b[7G\t\tX");
+  assert_eq!(t.grid().cell(11, 0).c, 'X');
+}
+
+#[test]
+fn cuf_cub_stop_at_margins_inside_region() {
+  let mut t = Term::new(30, 1);
+  // Margins left=4, right=11.
+  feed(&mut t, b"\x1b[?69h\x1b[5;12s\x1b[7G");
+  feed(&mut t, b"\x1b[99C");
+  assert_eq!(t.grid().cursor().0, 11);
+  feed(&mut t, b"\x1b[99D");
+  assert_eq!(t.grid().cursor().0, 4);
+
+  // Outside the margins the full width applies.
+  feed(&mut t, b"\x1b[20G\x1b[99C");
+  assert_eq!(t.grid().cursor().0, 29);
+  feed(&mut t, b"\x1b[3G\x1b[99D");
+  assert_eq!(t.grid().cursor().0, 0);
+}
+
+#[test]
+fn cr_and_bs_stop_at_left_margin() {
+  let mut t = Term::new(30, 1);
+  feed(&mut t, b"\x1b[?69h\x1b[5;12s\x1b[9G\r");
+  assert_eq!(t.grid().cursor().0, 4);
+  feed(&mut t, b"\x1b[6G\x08\x08\x08");
+  assert_eq!(t.grid().cursor().0, 4);
+
+  // Left of the left margin, CR and BS reach column 0.
+  feed(&mut t, b"\x1b[3G\r");
+  assert_eq!(t.grid().cursor().0, 0);
+}
+
+#[test]
+fn cha_is_margin_relative_in_origin_mode() {
+  let mut t = Term::new(30, 1);
+  feed(&mut t, b"\x1b[?69h\x1b[5;12s\x1b[?6h");
+  feed(&mut t, b"\x1b[1G");
+  assert_eq!(t.grid().cursor().0, 4);
+  feed(&mut t, b"\x1b[99G");
+  assert_eq!(t.grid().cursor().0, 11);
+}
+
+#[test]
+fn cuu_cud_stop_at_scroll_region_margins() {
+  let mut t = Term::new(10, 8);
+  feed(&mut t, b"\x1b[3;5r"); // rows 3..=5 (1-based): top=2, bottom=4
+  feed(&mut t, b"\x1b[4;1H\x1b[99A");
+  assert_eq!(t.grid().cursor().1, 2);
+  feed(&mut t, b"\x1b[99B");
+  assert_eq!(t.grid().cursor().1, 4);
+
+  // Below the region CUU stops at the top margin; above it CUD at the bottom.
+  feed(&mut t, b"\x1b[7;1H\x1b[99A");
+  assert_eq!(t.grid().cursor().1, 2);
+  feed(&mut t, b"\x1b[1;1H\x1b[99B");
+  assert_eq!(t.grid().cursor().1, 4);
+
+  // Outside the region on the far side, motion runs to the screen edge.
+  feed(&mut t, b"\x1b[7;1H\x1b[99B");
+  assert_eq!(t.grid().cursor().1, 7);
+  feed(&mut t, b"\x1b[2;1H\x1b[99A");
+  assert_eq!(t.grid().cursor().1, 0);
+}
+
+#[test]
 fn sgr_sets_and_resets_flags() {
   let t = term(10, 1, b"\x1b[1;3;4mX\x1b[0mY");
   let x = t.grid().cell(0, 0);
