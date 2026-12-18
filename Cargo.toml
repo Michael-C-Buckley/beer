@@ -12,27 +12,29 @@ members = [
 default-members = [ "crates/*" ]
 
 [workspace.package]
-version      = "0.18.0"
+version      = "0.19.0"
 edition      = "2024"
 rust-version = "1.95.0"
 license      = "EUPL-1.2"
 
 [workspace.dependencies]
 # Workspace components
-beer-cli       = { path = "crates/beer-cli", version = "0.18.0" }
-beer-protocols = { path = "crates/beer-protocols", version = "0.18.0" }
-beer-ipc       = { path = "crates/beer-ipc", version = "0.18.0" }
-beer-window    = { path = "crates/beer-window", version = "0.18.0" }
-beer-wayland   = { path = "crates/beer-wayland", version = "0.18.0" }
+beer-cli       = { path = "crates/beer-cli", version = "0.19.0" }
+beer-protocols = { path = "crates/beer-protocols", version = "0.19.0" }
+beer-ipc       = { path = "crates/beer-ipc", version = "0.19.0" }
+beer-window    = { path = "crates/beer-window", version = "0.19.0" }
+beer-wayland   = { path = "crates/beer-wayland", version = "0.19.0" }
 
 # Other dependencies
 caress = "0.3.0"
+flub   = "0.1.0"
+pound  = "0.6.1"
+
 jiff = { version = "1.1.0", default-features = false, features = [ "std" ] }
 calloop = { version = "0.14.5", features = [ "signals" ] }
 calloop-wayland-source = "0.4.1"
 criterion = { version = "0.8.2", default-features = false, features = [ "cargo_bench_support" ] }
 flate2 = "1.1.11"
-flub = "0.1.0"
 fontconfig = "0.11.0"
 fontconfig-sys = { package = "yeslogic-fontconfig-sys", version = "6.0.2" }
 freetype-rs = "0.38.0"
@@ -48,7 +50,6 @@ libc = "0.2.191"
 lru = "0.19.2"
 memmap2 = "0.9.12"
 misstep = "0.4.1"
-pound = "0.6.1"
 rustix = { version = "1.1.6", features = [
   "pty",
   "process",
