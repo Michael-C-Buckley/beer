@@ -11,7 +11,7 @@ use beer_protocols::key;
 use beer_window::{KeyEvent, KeyKind, WindowCtx};
 
 use super::{App, ConfirmClose, WindowLaunch, WindowOverrides, hint_labels};
-use crate::bindings::Action;
+use crate::{bindings::Action, theme::Theme};
 impl App {
   pub(super) fn write_to_pty(
     &mut self,
@@ -332,6 +332,7 @@ impl App {
         self.windows[idx].tab_mut().unicode_input = Some(String::new());
         self.windows[idx].needs_draw = true;
       },
+      Action::ColorThemeToggle => self.toggle_color_theme(ctx, idx),
     }
   }
 
@@ -464,6 +465,21 @@ impl App {
     if let Some(text) = text {
       self.pipe_text(idx, text);
     }
+  }
+
+  /// Switch window `idx` between `[colors]` and `[colors-alt]`. Colours that
+  /// programs changed through OSC escapes are reset, as on a config reload.
+  fn toggle_color_theme(&mut self, ctx: &mut dyn WindowCtx, idx: usize) {
+    let win = &mut self.windows[idx];
+    win.alt_colors = !win.alt_colors;
+    let theme = Theme::from_config(&self.config.window_colors(win.alt_colors));
+    for session in win.tabs.iter_mut().filter_map(|t| t.session.as_mut()) {
+      session.term.set_theme(theme.clone());
+    }
+    win.snaps.clear();
+    win.bar_snaps.clear();
+    win.needs_draw = true;
+    self.mark_unsaved(ctx);
   }
 
   fn pipe_visible(&mut self, idx: usize) {

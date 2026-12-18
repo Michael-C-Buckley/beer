@@ -37,6 +37,7 @@ pub enum Action {
   UrlMode,
   UrlCopy,
   UnicodeInput,
+  ColorThemeToggle,
 }
 
 impl Action {
@@ -70,6 +71,7 @@ impl Action {
       "url-mode" => Self::UrlMode,
       "url-copy" => Self::UrlCopy,
       "unicode-input" => Self::UnicodeInput,
+      "color-theme-toggle" => Self::ColorThemeToggle,
       other => {
         return other
           .strip_prefix("tab-")

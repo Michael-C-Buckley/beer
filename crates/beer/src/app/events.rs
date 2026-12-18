@@ -393,9 +393,10 @@ impl App {
     }
     let cursor_shape =
       cursor_shape_from(new.cursor.style.as_deref()).unwrap_or_default();
-    for tab in self.windows.iter_mut().flat_map(|w| &mut w.tabs) {
-      if let Some(session) = tab.session.as_mut() {
-        session.term.set_theme(Theme::from_config(&new.colors));
+    for win in &mut self.windows {
+      let theme = Theme::from_config(&new.window_colors(win.alt_colors));
+      for session in win.tabs.iter_mut().filter_map(|t| t.session.as_mut()) {
+        session.term.set_theme(theme.clone());
         let grid = session.term.grid_mut();
         grid.set_word_delimiters(new.main.word_delimiters.clone());
         grid.set_scrollback_cap(new.scrollback.lines);

@@ -19,6 +19,7 @@ use super::{
   Tab,
   WindowLaunch,
   WindowOverrides,
+  park::ParkedWindow,
   resume::Resume,
 };
 
@@ -41,6 +42,8 @@ struct SavedWindow {
   active:         usize,
   title_override: Option<String>,
   font_size:      crate::config::FontSize,
+  #[serde(default)]
+  alt_colors:     bool,
   tabs:           Vec<SavedTab>,
 }
 
@@ -104,15 +107,17 @@ impl App {
         win.active,
         win.title_override.clone(),
         win.font_size,
+        win.alt_colors,
         &mut win.tabs,
       )
     });
     let parked = self.parked.iter_mut().map(|parked| {
-      let (active, title_override, font_size, closed, tabs) =
+      let (active, title_override, font_size, alt_colors, closed, tabs) =
         parked.parts_mut();
-      (Some(closed), active, title_override, font_size, tabs)
+      (Some(closed), active, title_override, font_size, alt_colors, tabs)
     });
-    for (closed, active, title_override, font_size, tabs) in open.chain(parked)
+    for (closed, active, title_override, font_size, alt_colors, tabs) in
+      open.chain(parked)
     {
       let mut saved_tabs = Vec::new();
       for tab in tabs.iter_mut() {
@@ -159,6 +164,7 @@ impl App {
         active,
         title_override,
         font_size,
+        alt_colors,
         tabs: saved_tabs,
       });
     }
@@ -230,16 +236,16 @@ impl App {
         continue;
       }
       let active = window.active.min(tabs.len() - 1);
-      let parked = self.new_parked(
-        ctx,
+      let parked = self.new_parked(ctx, ParkedWindow {
         tabs,
         active,
-        window.title_override,
-        window.font_size,
-        window.closed.map_or_else(SystemTime::now, |secs| {
+        title_override: window.title_override,
+        font_size: window.font_size,
+        alt_colors: window.alt_colors,
+        closed: window.closed.map_or_else(SystemTime::now, |secs| {
           UNIX_EPOCH + Duration::from_secs(secs)
         }),
-      );
+      });
       if window.parked {
         self.parked.push(parked);
       } else {

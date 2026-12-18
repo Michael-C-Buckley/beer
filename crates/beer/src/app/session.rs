@@ -130,7 +130,9 @@ impl App {
     );
     let mut term = Term::new(cols as usize, rows as usize);
     let mut parser = vte::Parser::new();
-    term.set_theme(Theme::from_config(&self.config.colors));
+    term.set_theme(Theme::from_config(
+      &self.config.window_colors(self.windows[widx].alt_colors),
+    ));
     let grid = term.grid_mut();
     grid.set_word_delimiters(self.config.main.word_delimiters.clone());
     grid.set_scrollback_cap(self.config.scrollback.lines);

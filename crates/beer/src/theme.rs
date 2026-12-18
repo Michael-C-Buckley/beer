@@ -101,7 +101,7 @@ impl Theme {
     set(&mut theme.tab_active_fg, &c.tab_active_foreground);
     set(&mut theme.tab_unread, &c.tab_unread);
     theme.cursor = c.cursor.as_deref().and_then(parse_color);
-    theme.selection_mode = c.selection_mode;
+    theme.selection_mode = c.selection_mode.unwrap_or_default();
     theme.selection_fg =
       c.selection_foreground.as_deref().and_then(parse_color);
     theme.selection_bg =

@@ -295,6 +295,8 @@ struct WinState {
   /// Displayed state changed; a repaint is requested at the next trait-method
   /// boundary via `WindowCtx::request_redraw`.
   needs_draw:       bool,
+  /// Whether `color-theme-toggle` switched this window to `[colors-alt]`.
+  alt_colors:       bool,
 }
 
 impl WinState {
@@ -355,6 +357,7 @@ impl WinState {
         stroke: 1,
       },
       needs_draw: false,
+      alt_colors: false,
     }
   }
 
@@ -936,7 +939,7 @@ impl App {
     let fonts = Fonts::new(&font_options(&config.main, px, key.scale120))
       .context("load font")?;
     let mut renderer = Renderer::new(fonts);
-    renderer.set_alpha_blending(config.alpha_blending());
+    renderer.set_alpha_blending(config.alpha_blending(false));
     renderer.set_render_style(config.main.render_style);
     renderer.set_line_scale(key.font_size.px() / config.main.font_size.px());
     Ok(renderer)

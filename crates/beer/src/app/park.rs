@@ -20,12 +20,23 @@ use super::{
 };
 use crate::{config::FontSize, ipc};
 
+/// Metadata of a closed window being parked.
+pub(super) struct ParkedWindow {
+  pub(super) tabs:           Vec<Tab>,
+  pub(super) active:         usize,
+  pub(super) title_override: Option<String>,
+  pub(super) font_size:      FontSize,
+  pub(super) alt_colors:     bool,
+  pub(super) closed:         SystemTime,
+}
+
 /// A closed window's tabs, waiting for `--reattach`.
 pub(super) struct Parked {
   tabs:           Vec<Tab>,
   active:         usize,
   title_override: Option<String>,
   font_size:      FontSize,
+  alt_colors:     bool,
   /// Timer that ends the wait after `detached-lifetime`.
   expiry:         u64,
   closed:         SystemTime,
@@ -34,11 +45,12 @@ pub(super) struct Parked {
 impl Parked {
   pub(super) fn parts_mut(
     &mut self,
-  ) -> (usize, Option<String>, FontSize, SystemTime, &mut Vec<Tab>) {
+  ) -> (usize, Option<String>, FontSize, bool, SystemTime, &mut Vec<Tab>) {
     (
       self.active,
       self.title_override.clone(),
       self.font_size,
+      self.alt_colors,
       self.closed,
       &mut self.tabs,
     )
@@ -70,44 +82,42 @@ impl App {
       tab.flashing = false;
       tab.preedit.clear();
     }
-    let parked = self.new_parked(
-      ctx,
-      win.tabs,
-      win.active,
-      win.title_override,
-      win.font_size,
-      SystemTime::now(),
-    );
+    let parked = self.new_parked(ctx, ParkedWindow {
+      tabs:           win.tabs,
+      active:         win.active,
+      title_override: win.title_override,
+      font_size:      win.font_size,
+      alt_colors:     win.alt_colors,
+      closed:         SystemTime::now(),
+    });
     self.parked.push(parked);
     self.window_gone(ctx, id);
     self.mark_unsaved(ctx);
   }
 
-  /// Wrap the tabs of a window closed at `closed` for parking, running out
-  /// their `detached-lifetime` from then.
+  /// Wrap the tabs of a closed window for parking, running out their
+  /// `detached-lifetime` from `window.closed`.
   pub(super) fn new_parked(
     &mut self,
     ctx: &mut dyn WindowCtx,
-    tabs: Vec<Tab>,
-    active: usize,
-    title_override: Option<String>,
-    font_size: FontSize,
-    closed: SystemTime,
+    window: ParkedWindow,
   ) -> Parked {
     let expiry = self.alloc_token();
     let lifetime = Duration::from_secs(self.config.main.detached_lifetime);
     if !lifetime.is_zero() {
-      let left = lifetime.saturating_sub(closed.elapsed().unwrap_or_default());
+      let left =
+        lifetime.saturating_sub(window.closed.elapsed().unwrap_or_default());
       let millis = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
       ctx.arm_timer(expiry, millis.max(1));
     }
     Parked {
-      tabs,
-      active,
-      title_override,
-      font_size,
+      tabs: window.tabs,
+      active: window.active,
+      title_override: window.title_override,
+      font_size: window.font_size,
+      alt_colors: window.alt_colors,
       expiry,
-      closed,
+      closed: window.closed,
     }
   }
 
@@ -135,6 +145,7 @@ impl App {
     win.title_override =
       parked.title_override.or_else(|| win.title_override.take());
     win.font_size = parked.font_size;
+    win.alt_colors = parked.alt_colors;
     win.tab_mut().client = client;
     let title = win
       .tab()

@@ -215,6 +215,20 @@ channel).
 	_foot_ and _linear_ for _kitty_. Subpixel (LCD) glyphs always composite in
 	_native_; over a translucent background all modes fall back to _native_.
 
+# [colors-alt]
+
+An alternate colour scheme, with the same keys as *[colors]*. The
+_color-theme-toggle_ action switches the focused window between *[colors]* and
+this table, for example between a translucent and an opaque background. Unset
+entries inherit from *[colors]*. Colours that programs set through OSC escapes
+are reset by the switch.
+
+```
+[colors-alt]
+background = "#000000"
+alpha = 1.0
+```
+
 # [cursor]
 
 *style* = _string_
@@ -366,7 +380,10 @@ _font-increase_, _font-decrease_, _font-reset_, _fullscreen_, _new-window_,
 _new-tab_, _close-tab_, _tab-next_, _tab-prev_, _tab-move-left_,
 _tab-move-right_, _tab-1_ ... _tab-9_, _tab-last_, _jump-prompt-up_,
 _jump-prompt-down_, _pipe-command-output_, _pipe-visible_, _pipe-scrollback_,
-_url-mode_, _url-copy_, _unicode-input_.
+_url-mode_, _url-copy_, _unicode-input_, _color-theme-toggle_.
+
+_color-theme-toggle_ switches the focused window between *[colors]* and
+*[colors-alt]*; it is unbound by default.
 
 _tab-1_ through _tab-9_ activate a tab by position and do nothing when the
 window holds fewer. _tab-last_ activates the final one whatever its position.

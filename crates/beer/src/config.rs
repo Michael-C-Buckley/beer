@@ -18,6 +18,9 @@ use toml::{Value, de::Error as TomlError};
 pub struct Config {
   pub main:              Main,
   pub colors:            Colors,
+  /// Alternate colours toggled per window by `color-theme-toggle`; unset
+  /// entries inherit from `[colors]`.
+  pub colors_alt:        Colors,
   pub cursor:            Cursor,
   pub tabs:              Tabs,
   pub scrollback:        Scrollback,
@@ -306,7 +309,7 @@ pub struct Colors {
   pub foreground:               Option<String>,
   pub background:               Option<String>,
   pub cursor:                   Option<String>,
-  pub selection_mode:           SelectionMode,
+  pub selection_mode:           Option<SelectionMode>,
   pub selection_foreground:     Option<String>,
   pub selection_background:     Option<String>,
   /// The eight regular palette entries (indices 0-7).
@@ -329,6 +332,78 @@ pub struct Colors {
   /// How glyph coverage is composited over the background. Unset follows
   /// `[main] render-style`.
   pub alpha_blending:           Option<AlphaBlending>,
+}
+
+impl Colors {
+  /// These colours with every entry `over` sets replacing this one's.
+  #[must_use]
+  pub fn overlaid(&self, over: &Self) -> Self {
+    fn pick<T: Clone>(over: Option<&T>, base: Option<&T>) -> Option<T> {
+      over.or(base).cloned()
+    }
+    Self {
+      foreground:               pick(
+        over.foreground.as_ref(),
+        self.foreground.as_ref(),
+      ),
+      background:               pick(
+        over.background.as_ref(),
+        self.background.as_ref(),
+      ),
+      cursor:                   pick(
+        over.cursor.as_ref(),
+        self.cursor.as_ref(),
+      ),
+      selection_mode:           over.selection_mode.or(self.selection_mode),
+      selection_foreground:     pick(
+        over.selection_foreground.as_ref(),
+        self.selection_foreground.as_ref(),
+      ),
+      selection_background:     pick(
+        over.selection_background.as_ref(),
+        self.selection_background.as_ref(),
+      ),
+      regular:                  pick(
+        over.regular.as_ref(),
+        self.regular.as_ref(),
+      ),
+      bright:                   pick(
+        over.bright.as_ref(),
+        self.bright.as_ref(),
+      ),
+      match_background:         pick(
+        over.match_background.as_ref(),
+        self.match_background.as_ref(),
+      ),
+      match_current_background: pick(
+        over.match_current_background.as_ref(),
+        self.match_current_background.as_ref(),
+      ),
+      tab_background:           pick(
+        over.tab_background.as_ref(),
+        self.tab_background.as_ref(),
+      ),
+      tab_foreground:           pick(
+        over.tab_foreground.as_ref(),
+        self.tab_foreground.as_ref(),
+      ),
+      tab_active_background:    pick(
+        over.tab_active_background.as_ref(),
+        self.tab_active_background.as_ref(),
+      ),
+      tab_active_foreground:    pick(
+        over.tab_active_foreground.as_ref(),
+        self.tab_active_foreground.as_ref(),
+      ),
+      tab_unread:               pick(
+        over.tab_unread.as_ref(),
+        self.tab_unread.as_ref(),
+      ),
+      alpha:                    over.alpha.or(self.alpha),
+      bold_as_bright:           over.bold_as_bright.or(self.bold_as_bright),
+      alpha_blending:           over.alpha_blending.or(self.alpha_blending),
+    }
+  }
 }
 
 /// A font size in logical pixels, kept in 1/1000 px so it can key a renderer
@@ -628,15 +703,28 @@ pub struct Security {
 }
 
 impl Config {
-  /// The configured blending, or the render style's when unset.
-  pub fn alpha_blending(&self) -> AlphaBlending {
-    self
-      .colors
-      .alpha_blending
-      .unwrap_or(match self.main.render_style {
-        RenderStyle::Foot => AlphaBlending::LinearCorrected,
-        RenderStyle::Kitty => AlphaBlending::Linear,
-      })
+  /// The colours a window uses: `[colors]`, or with `alt` the `[colors-alt]`
+  /// entries layered over them.
+  #[must_use]
+  pub fn window_colors(&self, alt: bool) -> Colors {
+    if alt {
+      self.colors.overlaid(&self.colors_alt)
+    } else {
+      self.colors.clone()
+    }
+  }
+
+  /// The configured blending for a window, or the render style's when unset.
+  pub fn alpha_blending(&self, alt: bool) -> AlphaBlending {
+    let blend = if alt {
+      self.colors_alt.alpha_blending.or(self.colors.alpha_blending)
+    } else {
+      self.colors.alpha_blending
+    };
+    blend.unwrap_or(match self.main.render_style {
+      RenderStyle::Foot => AlphaBlending::LinearCorrected,
+      RenderStyle::Kitty => AlphaBlending::Linear,
+    })
   }
 
   /// Load configuration from `paths`, merging later files over earlier ones.
@@ -799,6 +887,36 @@ mod tests {
   }
 
   #[test]
+  fn colors_alt_overlays_colors() {
+    let toml = r##"
+            [colors]
+            foreground = "#fcfcfc"
+            background = "#161723"
+            alpha = 0.92
+            selection-mode = "invert"
+            alpha-blending = "native"
+
+            [colors-alt]
+            background = "#000000"
+            alpha = 1.0
+            selection-mode = "highlight"
+            alpha-blending = "linear"
+        "##;
+    let c: Config = toml::from_str(toml).unwrap();
+    let base = c.window_colors(false);
+    assert_eq!(base.background.as_deref(), Some("#161723"));
+    assert_eq!(base.alpha, Some(0.92));
+    assert_eq!(base.selection_mode, Some(SelectionMode::Invert));
+    assert_eq!(c.alpha_blending(false), AlphaBlending::Native);
+    let alt = c.window_colors(true);
+    assert_eq!(alt.background.as_deref(), Some("#000000"));
+    assert_eq!(alt.alpha, Some(1.0));
+    assert_eq!(alt.foreground.as_deref(), Some("#fcfcfc"));
+    assert_eq!(alt.selection_mode, Some(SelectionMode::Highlight));
+    assert_eq!(c.alpha_blending(true), AlphaBlending::Linear);
+  }
+
+  #[test]
   fn parses_partial_config_and_ignores_unknown() {
     let toml = r##"
             [main]
@@ -832,7 +950,7 @@ selection-foreground = "#abcdef""##,
     .unwrap();
     deep_merge(&mut layers, &foreground_layer);
     let inverted: Config = layers.clone().try_into().unwrap();
-    assert_eq!(inverted.colors.selection_mode, SelectionMode::Invert);
+    assert_eq!(inverted.colors.selection_mode, Some(SelectionMode::Invert));
     assert_eq!(
       inverted.colors.selection_background.as_deref(),
       Some("#123456")
@@ -846,7 +964,10 @@ selection-foreground = "#abcdef""##,
       toml::from_str("[colors]\nselection-mode = 'highlight'").unwrap();
     deep_merge(&mut layers, &mode_layer);
     let highlighted: Config = layers.try_into().unwrap();
-    assert_eq!(highlighted.colors.selection_mode, SelectionMode::Highlight);
+    assert_eq!(
+      highlighted.colors.selection_mode,
+      Some(SelectionMode::Highlight)
+    );
     assert_eq!(
       highlighted.colors.selection_background.as_deref(),
       Some("#123456")

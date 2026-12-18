@@ -125,8 +125,10 @@ impl App {
       hovered_link: win.hovered_link,
       images: session.term.graphics(),
     };
+    let blend = self.config.alpha_blending(win.alt_colors);
     if let Some(renderer) = self.renderers.get_mut(&renderer_key) {
       renderer.set_insets(pad_x, pad_y, band_x, band_w);
+      renderer.set_alpha_blending(blend);
       if fresh {
         renderer.clear(pixels, dims, theme);
       }
